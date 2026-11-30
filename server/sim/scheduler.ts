@@ -145,13 +145,17 @@ export class Scheduler {
     const ctx: EngineCtx = { config: this.config, clock: { now: () => asOf } }
 
     let closed: MonthClose | null = null
-    let ahead: string | null = null
+    let truth: string | null = null
     await this.ex.exec(async (tx, fx) => {
-      // Should a second instance ever share this database, only one of them rolls each day.
-      // The check is safe because every command holds the database's command lock.
+      // The calendar in the database is the truth; what this object remembers is a copy of it.
+      // If they differ, nothing is rolled: the stored position is adopted and the next roll starts
+      // from there. That covers a second instance having rolled this day already (only one of
+      // them does it), and a scheduler that somehow believes it is further on than it is (the
+      // days in between are processed, not skipped). The check is safe because every command
+      // holds the database's command lock.
       const stored = await getState<{ lastDay: string }>(tx, 'calendar')
-      if (stored && stored.lastDay >= day) {
-        ahead = stored.lastDay
+      if (stored && stored.lastDay !== prev) {
+        truth = stored.lastDay
         return
       }
       await snapshotPortfolios(tx, prev)
@@ -179,8 +183,9 @@ export class Scheduler {
       await setState(tx, 'clock', { simTime: this.clock.now().toISOString() })
     })
 
-    const adopted = ahead as string | null
+    const adopted = truth as string | null
     if (adopted) {
+      log.warn('the scheduler and the stored calendar disagreed; the stored calendar wins', { had: prev, stored: adopted })
       this.lastDay = adopted
       return
     }

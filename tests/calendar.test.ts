@@ -257,6 +257,19 @@ describe('scheduler', () => {
       expect(twin.calendarDay).toBe(rolled)
       expect(twin.daysRolled).toBe(0)
 
+      // 4. A scheduler that believes the calendar is further on than the database says goes back
+      //    to the database's position: the days in between are processed, not skipped.
+      const hasty = new Scheduler(s.ex, s.clock, null, s.config, addDays(rolled, 5))
+      s.clock.jumpTo(new Date(dayStart(addDays(rolled, 6)).getTime() + 60_000))
+      await hasty.tick()
+      expect(hasty.calendarDay).toBe(addDays(rolled, 2)) // one step to adopt the stored day, then two real rolls
+      expect(hasty.daysRolled).toBe(2)
+      const opened = await s.db.query(`SELECT day, COUNT(*) AS n FROM candles WHERE day > $1 GROUP BY day ORDER BY day`, [rolled])
+      expect(opened).toEqual([
+        { day: addDays(rolled, 1), n: 12 },
+        { day: addDays(rolled, 2), n: 12 },
+      ])
+
       const books = await s.scheduler.reconcileNow()
       expect(books.checks.filter((c) => !c.ok)).toEqual([])
     } finally {
