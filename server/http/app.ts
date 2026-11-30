@@ -59,6 +59,7 @@ import {
   sessionUser,
   verifyPassword,
 } from './auth'
+import { clientIp, hostAllowed } from './net'
 import { RateLimiter } from './rate-limit'
 
 type Env = { Variables: { user: User | null; ip: string } }
@@ -172,17 +173,32 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
     return c.json<ApiError>({ error: { code: 'INTERNAL', message: 'Something went wrong on our side. Nothing was changed.' } }, 500)
   })
 
+  let warnedAboutProxy = false
   app.use('/api/*', async (c, next) => {
-    const forwarded = c.req.header('x-forwarded-for')?.split(',')[0]?.trim()
-    let ip = forwarded
-    if (!ip) {
-      try {
-        ip = getConnInfo(c).remote.address
-      } catch {
-        ip = undefined
-      }
+    const url = new URL(c.req.url)
+
+    // Only answer for host names we are known by. Without this a page on another site can point
+    // its own name at this machine and talk to the API as if it were same-origin (DNS rebinding).
+    // Health checks are exempt: a hosting platform probes by address, and the answer is not private.
+    if (c.req.path !== '/api/health' && !hostAllowed(url.hostname, config.allowedHosts)) {
+      throw fail.forbidden('This server does not answer to that host name.')
     }
-    c.set('ip', ip ?? 'unknown')
+
+    let socket: string | undefined
+    try {
+      socket = getConnInfo(c).remote.address
+    } catch {
+      socket = undefined
+    }
+    const forwarded = c.req.header('x-forwarded-for')
+    if (forwarded && config.trustProxy === 0 && production && !warnedAboutProxy) {
+      warnedAboutProxy = true
+      log.warn(
+        'requests carry X-Forwarded-For but TRUST_PROXY is 0: if this server is behind a proxy, every visitor shares one rate limit. ' +
+          'Set TRUST_PROXY to the number of proxies in front of it.',
+      )
+    }
+    c.set('ip', clientIp(forwarded, socket, config.trustProxy))
 
     // Cross-site requests cannot change anything: the cookie is SameSite=Lax and
     // every state-changing request must come from this origin.
@@ -195,7 +211,7 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
         } catch {
           host = null
         }
-        if (host !== c.req.header('host')) throw fail.forbidden('Cross-site requests are not allowed.')
+        if (host !== url.host) throw fail.forbidden('Cross-site requests are not allowed.')
       }
     }
 
@@ -306,14 +322,23 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
   })
 
   app.post('/api/auth/login', async (c) => {
-    limiter.check(`login:${c.get('ip')}`, 10, 60_000)
+    const ip = c.get('ip')
+    limiter.check(`login:${ip}`, 20, 60_000)
     const input = await body(c, schemas.login)
     const email = input.email.trim().toLowerCase()
-    limiter.check(`login:${email}`, 10, 300_000)
+    // Wrong guesses are counted per address and account together. That stops guessing from one
+    // place without letting a stranger lock somebody else out of their own account, and a
+    // correct password is never counted against anyone.
+    const guesses = `login-failed:${ip}:${email}`
+    limiter.guard(guesses, 5)
     const row = await maybeOne(db, `SELECT * FROM users WHERE email = $1 AND role <> 'bot'`, [email])
-    // Verify against something even when the account does not exist, so timing says nothing.
+    // verifyPassword does the same work when there is no such account, so timing says nothing.
     const ok = await verifyPassword(input.password, row?.password_hash ?? null)
-    if (!row || !ok) throw new DomainError('BAD_CREDENTIALS', 'That email and password do not match.', 401)
+    if (!row || !ok) {
+      limiter.strike(guesses, 300_000)
+      throw new DomainError('BAD_CREDENTIALS', 'That email and password do not match.', 401)
+    }
+    limiter.reset(guesses)
     await signIn(c, row.id)
     return c.json({
       user: toMe({ id: row.id, email: row.email, displayName: row.display_name, role: row.role, isGuest: row.is_guest, createdAt: row.created_at }),

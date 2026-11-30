@@ -17,6 +17,8 @@ const schema = z.object({
   DEMO_MODE: z.string().optional(),
   ADMIN_EMAIL: z.email().optional(),
   ADMIN_PASSWORD: z.string().min(12, 'use at least 12 characters').optional(),
+  TRUST_PROXY: z.coerce.number().int().min(0).max(10).default(0),
+  ALLOWED_HOSTS: z.string().optional(),
   STARTING_CASH_CENTS: z.coerce.number().int().min(0).default(1_000_000),
   TAKER_FEE_BPS: z.coerce.number().int().min(0).max(500).default(50),
   PLACEMENT_FEE_BPS: z.coerce.number().int().min(0).max(2000).default(400),
@@ -38,12 +40,31 @@ export interface Config {
   demoMode: boolean
   /** If both are set, an operations account with this login is ensured at boot. */
   admin?: { email: string; password: string }
+  /**
+   * How many reverse proxies sit in front of this server. Zero means the client address is the
+   * socket's; otherwise it is read that many entries from the end of X-Forwarded-For.
+   */
+  trustProxy: number
+  /** Host names this server answers API requests for; null means any. */
+  allowedHosts: string[] | null
   startingCashCents: number
   takerFeeBps: number
   placementFeeBps: number
   marketCollarBps: number
   logLevel: 'debug' | 'info' | 'warn' | 'error' | 'silent'
   sim: { enabled: boolean; secondsPerDay: number; autoPause: boolean; seed: number }
+}
+
+const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]']
+
+/** `a.example, b.example` → host names; `*` → any. Unset: this machine only, except in production. */
+function parseHosts(value: string | undefined, production: boolean): string[] | null {
+  if (value === undefined) return production ? null : LOCAL_HOSTS
+  const hosts = value
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean)
+  return hosts.includes('*') ? null : hosts
 }
 
 export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
@@ -65,6 +86,8 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
     // One-click guest, demo and ops sign-ins are a demo convenience: on by default locally, off in production.
     demoMode: e.DEMO_MODE === undefined ? e.NODE_ENV !== 'production' : ['1', 'true', 'yes', 'on'].includes(e.DEMO_MODE.toLowerCase()),
     admin: e.ADMIN_EMAIL && e.ADMIN_PASSWORD ? { email: e.ADMIN_EMAIL.toLowerCase(), password: e.ADMIN_PASSWORD } : undefined,
+    trustProxy: e.TRUST_PROXY,
+    allowedHosts: parseHosts(e.ALLOWED_HOSTS, e.NODE_ENV === 'production'),
     startingCashCents: e.STARTING_CASH_CENTS,
     takerFeeBps: e.TAKER_FEE_BPS,
     placementFeeBps: e.PLACEMENT_FEE_BPS,
@@ -86,6 +109,8 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     port: 0,
     dataDir: ':memory:',
     demoMode: true,
+    trustProxy: 0,
+    allowedHosts: LOCAL_HOSTS,
     startingCashCents: 1_000_000,
     takerFeeBps: 50,
     placementFeeBps: 400,

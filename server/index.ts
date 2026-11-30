@@ -1,7 +1,7 @@
 import { serve } from '@hono/node-server'
 import { loadConfig } from './config'
 import { createApp } from './http/app'
-import { hashPassword, pruneSessions } from './http/auth'
+import { ensureAdmin, pruneSessions } from './http/auth'
 import { configureLogger, log } from './logger'
 import { startPlatform } from './platform'
 
@@ -14,17 +14,13 @@ await pruneSessions(platform.db)
 
 if (config.admin) {
   // The way into the operations console when demo sign-ins are off.
-  const passwordHash = await hashPassword(config.admin.password)
-  await platform.ex.exec(async (tx) => {
-    const existing = await tx.query('SELECT id FROM users WHERE email = $1', [config.admin!.email])
-    if (existing.length > 0) {
-      await tx.query(`UPDATE users SET role = 'admin', password_hash = $2 WHERE email = $1`, [config.admin!.email, passwordHash])
-    } else {
-      const { createUser } = await import('./domain/users')
-      await createUser(tx, { email: config.admin!.email, displayName: 'Operations', passwordHash, role: 'admin' })
-    }
-  })
-  log.info('operations account ready', { email: config.admin.email })
+  const outcome = await ensureAdmin(platform.ex, config.admin)
+  log.info('operations account ready', { email: config.admin.email, outcome })
+  if (outcome === 'promoted') {
+    log.warn('an account with the operations email already existed: it was taken over and its sessions were ended', {
+      email: config.admin.email,
+    })
+  }
 }
 
 const server = serve(

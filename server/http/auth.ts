@@ -2,7 +2,8 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
 import { maybeOne, type Queryable } from '../db'
-import type { User } from '../domain/users'
+import { createUser, type User } from '../domain/users'
+import type { Exchange } from '../exchange'
 
 const scryptAsync = promisify(scrypt) as (
   password: string,
@@ -23,8 +24,7 @@ export async function hashPassword(password: string): Promise<string> {
   return `scrypt$${SCRYPT.N}$${SCRYPT.r}$${SCRYPT.p}$${salt.toString('base64url')}$${key.toString('base64url')}`
 }
 
-export async function verifyPassword(password: string, stored: string | null): Promise<boolean> {
-  if (!stored) return false
+async function matches(password: string, stored: string): Promise<boolean> {
   const [scheme, N, r, p, salt, key] = stored.split('$')
   if (scheme !== 'scrypt' || !salt || !key) return false
   const expected = Buffer.from(key, 'base64url')
@@ -35,6 +35,23 @@ export async function verifyPassword(password: string, stored: string | null): P
     maxmem: SCRYPT.maxmem,
   })
   return actual.length === expected.length && timingSafeEqual(actual, expected)
+}
+
+let decoy: Promise<string> | null = null
+
+/**
+ * Check a password against a stored hash. With nothing to check against (no
+ * such account, or one without a password) it still does the same amount of
+ * work against a throwaway hash, so how long a sign-in takes does not reveal
+ * which email addresses have accounts.
+ */
+export async function verifyPassword(password: string, stored: string | null): Promise<boolean> {
+  if (!stored) {
+    decoy ??= hashPassword(randomBytes(24).toString('base64url'))
+    await matches(password, await decoy)
+    return false
+  }
+  return matches(password, stored)
 }
 
 const hashToken = (token: string) => createHash('sha256').update(token).digest('base64url')
@@ -71,4 +88,42 @@ export async function destroySession(q: Queryable, token: string): Promise<void>
 
 export async function pruneSessions(q: Queryable): Promise<void> {
   await q.query('DELETE FROM sessions WHERE expires_at <= now()')
+}
+
+export type AdminBootstrap = 'created' | 'promoted' | 'password_changed' | 'unchanged'
+
+/**
+ * Make sure the configured operations login exists and works.
+ *
+ * Anyone can register any email address, so an account with the operations
+ * address may already exist and belong to somebody else. When it is taken over
+ * (made an admin, given the configured password) every session it had is ended:
+ * whoever was signed in to it does not ride along into the operations console.
+ */
+export async function ensureAdmin(
+  ex: Pick<Exchange, 'db' | 'exec'>,
+  admin: { email: string; password: string },
+): Promise<AdminBootstrap> {
+  const current = await maybeOne<{ role: string; password_hash: string | null }>(
+    ex.db,
+    'SELECT role, password_hash FROM users WHERE email = $1',
+    [admin.email],
+  )
+  // Already exactly this login: leave it, and its sessions, alone.
+  if (current?.role === 'admin' && current.password_hash && (await matches(admin.password, current.password_hash))) {
+    return 'unchanged'
+  }
+  const passwordHash = await hashPassword(admin.password)
+  return ex.exec(async (tx) => {
+    const row = await maybeOne<{ id: string; role: string }>(tx, 'SELECT id, role FROM users WHERE email = $1 FOR UPDATE', [
+      admin.email,
+    ])
+    if (!row) {
+      await createUser(tx, { email: admin.email, displayName: 'Operations', passwordHash, role: 'admin' })
+      return 'created'
+    }
+    await tx.query(`UPDATE users SET role = 'admin', password_hash = $2, is_guest = FALSE WHERE id = $1`, [row.id, passwordHash])
+    await tx.query('DELETE FROM sessions WHERE user_id = $1', [row.id])
+    return row.role === 'admin' ? 'password_changed' : 'promoted'
+  })
 }

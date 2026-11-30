@@ -317,6 +317,75 @@ describe('operations', () => {
     const c = client()
     const res = await c.post('/api/auth/guest', {}, { origin: 'https://evil.example', host: 'localhost' })
     expect(res.status).toBe(403)
+    expect((await c.post('/api/auth/logout', {}, { origin: 'http://localhost' })).status).toBe(200)
     expect((await client().get<{ status: string }>('/api/health')).body.status).toBe('ok')
+  })
+})
+
+describe('the front door', () => {
+  const json = { 'content-type': 'application/json' }
+  /** The same platform behind one reverse proxy, with its own rate-limit counters. */
+  const behindProxy = () => createApp({ ...p, config: { ...p.config, trustProxy: 1 } })
+
+  it('only answers API requests addressed to its own host names', async () => {
+    // A page elsewhere that points its own name at this machine gets nothing from the API.
+    expect((await app.request('http://evil.example/api/session')).status).toBe(403)
+    expect((await app.request('http://evil.example/api/auth/demo', { method: 'POST', headers: json, body: '{"persona":"ops"}' })).status).toBe(403)
+    expect((await app.request('http://127.0.0.1:8787/api/session')).status).toBe(200)
+    // Health checks arrive by address and are answered regardless.
+    expect((await app.request('http://10.1.2.3:8787/api/health')).status).toBe(200)
+
+    const anyHost = createApp({ ...p, config: { ...p.config, allowedHosts: null } })
+    expect((await anyHost.app.request('http://creatorx.example/api/session')).status).toBe(200)
+    anyHost.close()
+  })
+
+  it('cannot be talked out of its rate limits with a forged address', async () => {
+    // Nine malformed sign-ups; the limit is eight a minute per address.
+    const attempts = async (target: ReturnType<typeof createApp>, forwardedFor: (i: number) => string) => {
+      const statuses: number[] = []
+      for (let i = 0; i < 9; i++) {
+        const res = await target.app.request('/api/auth/register', {
+          method: 'POST',
+          headers: { ...json, 'x-forwarded-for': forwardedFor(i) },
+          body: '{}',
+        })
+        statuses.push(res.status)
+      }
+      target.close()
+      return statuses
+    }
+    const limited = [400, 400, 400, 400, 400, 400, 400, 400, 429]
+
+    // No proxy in front: the header is just something the client typed.
+    expect(await attempts(createApp(p), (i) => `198.51.100.${i}`)).toEqual(limited)
+    // One proxy in front: its entry (the last) is the client, whatever the client put before it.
+    expect(await attempts(behindProxy(), (i) => `198.51.100.${i}, 203.0.113.50`)).toEqual(limited)
+    // Nine really different clients are nine different budgets.
+    expect(await attempts(behindProxy(), (i) => `203.0.113.${i}`)).toEqual(Array(9).fill(400))
+  })
+
+  it('stops password guessing from one place without locking the owner out', async () => {
+    const edge = behindProxy()
+    const post = (ip: string, path: string, body: unknown) =>
+      edge.app.request(path, { method: 'POST', headers: { ...json, 'x-forwarded-for': ip }, body: JSON.stringify(body) })
+    const login = async (ip: string, password: string) => (await post(ip, '/api/auth/login', { email, password })).status
+    const email = `victim${Date.now()}@example.test`
+    const [owner, stranger] = ['198.51.100.7', '203.0.113.9']
+    expect((await post(owner, '/api/auth/register', { email, password: 'correct horse battery', displayName: 'Vic' })).status).toBe(200)
+
+    // Five wrong guesses from one address, and that address is stopped, even with the right password.
+    for (let i = 0; i < 5; i++) expect(await login(stranger, `guess number ${i}`)).toBe(401)
+    expect(await login(stranger, 'correct horse battery')).toBe(429)
+    // The owner, somewhere else, still gets in.
+    expect(await login(owner, 'correct horse battery')).toBe(200)
+    // A few typos and then the right password wipes the slate: typos never add up across sign-ins.
+    for (let round = 0; round < 2; round++) {
+      for (let i = 0; i < 4; i++) expect(await login(owner, 'correct horse batery')).toBe(401)
+      expect(await login(owner, 'correct horse battery')).toBe(200)
+    }
+    // An address nobody has an account for is answered the same way as a wrong password.
+    expect((await post(owner, '/api/auth/login', { email: 'nobody@example.test', password: 'whatever it is' })).status).toBe(401)
+    edge.close()
   })
 })

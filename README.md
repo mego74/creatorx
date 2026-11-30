@@ -93,14 +93,16 @@ Copy `.env.example` to `.env`. The ones that matter:
 |---|---|---|
 | `DATABASE_URL` | *(empty)* | Empty runs the embedded Postgres in `DATA_DIR`, which one process at a time may open (a second is refused with a message saying who holds it). A `postgres://` URL uses that server (`PG_POOL_MAX` sets the pool size, default 10). |
 | `DEMO_MODE` | on locally, **off in production** | One-click guest, demo and ops sign-ins, and automatic review of creator applications. |
-| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | *(unset)* | Ensures an operations login at boot. Needed when demo mode is off. |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | *(unset)* | Ensures an operations login at boot. Needed when demo mode is off. If an account with that email already exists it is taken over and signed out everywhere. |
+| `TRUST_PROXY` | `0` | How many reverse proxies are in front of the server. Rate limits go by client address: `0` uses the connection's own address and ignores `X-Forwarded-For`; behind one proxy set `1`. |
+| `ALLOWED_HOSTS` | this machine locally, any in production | Host names the API answers for. Set it to your domain in production. |
 | `SIM_SECONDS_PER_DAY` | `8` | Real seconds per market day. |
 | `SIM_ENABLED` | `true` | `false` turns the bots off and runs the clock in real time. |
 | `TAKER_FEE_BPS`, `PLACEMENT_FEE_BPS` | `50`, `400` | Trading fee on liquidity-taking fills; fee on capital raised. |
 
 ## Deploying
 
-`npm run build && npm start` runs one Node process that serves the API and the built web app on `PORT`. A `Dockerfile` is included. For a public demo set `DEMO_MODE=true`; for anything else leave it off and set the admin login.
+`npm run build && npm start` runs one Node process that serves the API and the built web app on `PORT`. A `Dockerfile` is included. For a public demo set `DEMO_MODE=true`; for anything else leave it off and set the admin login. Behind a hosting platform's proxy set `TRUST_PROXY=1` (otherwise every visitor shares one rate limit) and set `ALLOWED_HOSTS` to your domain.
 
 What has and has not been exercised here:
 

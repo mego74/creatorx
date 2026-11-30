@@ -29,6 +29,18 @@ describe('configuration', () => {
     expect(() => loadConfig({ ADMIN_EMAIL: 'ops@example.com', ADMIN_PASSWORD: 'short' })).toThrow(/Invalid configuration/)
   })
 
+  it('trusts no proxy and, locally, only its own host names unless told otherwise', () => {
+    expect(loadConfig({})).toMatchObject({ trustProxy: 0, allowedHosts: ['localhost', '127.0.0.1', '[::1]'] })
+    // In production the public host name is not knowable; it is open until ALLOWED_HOSTS names it.
+    expect(loadConfig({ NODE_ENV: 'production' }).allowedHosts).toBeNull()
+    expect(loadConfig({ NODE_ENV: 'production', ALLOWED_HOSTS: 'CreatorX.example, www.creatorx.example', TRUST_PROXY: '1' })).toMatchObject({
+      trustProxy: 1,
+      allowedHosts: ['creatorx.example', 'www.creatorx.example'],
+    })
+    expect(loadConfig({ ALLOWED_HOSTS: '*' }).allowedHosts).toBeNull()
+    expect(() => loadConfig({ TRUST_PROXY: '-1' })).toThrow(/TRUST_PROXY/)
+  })
+
   it('refuses nonsense instead of starting with it', () => {
     expect(() => loadConfig({ TAKER_FEE_BPS: '-5' })).toThrow(/TAKER_FEE_BPS/)
     expect(() => loadConfig({ SIM_SECONDS_PER_DAY: '0' })).toThrow(/SIM_SECONDS_PER_DAY/)
