@@ -1,0 +1,121 @@
+/** Read models for the primary market and the creator studio. */
+import { addDays } from '../../shared/time'
+import type { OfferingView, StoredValuationView, StudioListing } from '../../shared/types'
+import { irr, type Source } from '../../shared/valuation'
+import type { Queryable, Row } from '../db'
+import { ACCT, getBalance } from '../domain/ledger'
+import { MAX_INVESTOR_SHARE_BPS } from '../domain/offerings'
+import { fail } from '../errors'
+import { creatorCard } from './market'
+
+const SELECT = `
+  SELECT o.*, s.ticker, s.revenue_share_bps, s.term_months, s.eligible_sources, s.fair_value_cents, s.valuation,
+         s.status AS security_status, s.last_price_cents, s.total_distributed_cents, s.periods_paid, s.start_period,
+         c.id AS creator_id, c.slug, c.name AS creator_name, c.handle, c.category, c.tagline, c.hue, c.verified,
+         c.bio, c.platforms, c.owner_user_id,
+         (SELECT COUNT(DISTINCT x.user_id) FROM subscriptions x
+          WHERE x.offering_id = o.id AND x.status <> 'refunded') AS investors,
+         COALESCE((SELECT SUM(x.shares) FROM subscriptions x
+                   WHERE x.offering_id = o.id AND x.user_id = $1 AND x.status = 'committed'), 0)::bigint AS my_shares,
+         r.ads_cents, r.sponsors_cents, r.merch_cents, r.memberships_cents, r.subscribers
+  FROM offerings o
+  JOIN securities s ON s.id = o.security_id
+  JOIN creators c ON c.id = s.creator_id
+  LEFT JOIN LATERAL (SELECT * FROM revenue_reports rr WHERE rr.creator_id = c.id ORDER BY rr.period DESC LIMIT 1) r ON TRUE`
+
+const ORDER = `
+  ORDER BY CASE o.status WHEN 'live' THEN 0 WHEN 'upcoming' THEN 1 WHEN 'in_review' THEN 2 ELSE 3 END,
+           COALESCE(o.settled_at, o.closes_at) DESC NULLS LAST, s.ticker`
+
+function toView(r: Row, userId: string | null): OfferingView {
+  const v = r.valuation as StoredValuationView | null
+  const sources = r.eligible_sources as Source[]
+  const implied = v ? irr(v.projectedPerShare, r.price_cents) : null
+  return {
+    id: r.id,
+    ticker: r.ticker,
+    creator: { ...creatorCard(r), bio: r.bio, platforms: r.platforms },
+    status: r.status,
+    priceCents: r.price_cents,
+    sharesOffered: r.shares_offered,
+    sharesSubscribed: r.shares_subscribed,
+    minShares: r.min_shares,
+    targetCents: r.shares_offered * r.price_cents,
+    raisedCents: r.shares_subscribed * r.price_cents,
+    investors: r.investors,
+    opensAt: r.opens_at ? (r.opens_at as Date).toISOString() : null,
+    closesAt: r.closes_at ? (r.closes_at as Date).toISOString() : null,
+    revenueShareBps: r.revenue_share_bps,
+    termMonths: r.term_months,
+    eligibleSources: sources,
+    useOfFunds: r.use_of_funds,
+    placementFeeBps: r.placement_fee_bps,
+    // Once listed, the security's fair value moves on; keep the offering view about the offering.
+    fairValueCents: r.security_status === 'offering' ? r.fair_value_cents : null,
+    monthlyRevenueCents: sources.reduce((a, s) => a + ((r[`${s}_cents`] as number | null) ?? 0), 0),
+    growthAnnualBps: v ? Math.round(v.growthAnnual * 10_000) : 0,
+    subscribers: r.subscribers ?? 0,
+    score: v?.scores.overall ?? 0,
+    grade: v?.scores.grade ?? '—',
+    irrBps: r.security_status === 'offering' && implied !== null ? Math.round(implied * 10_000) : null,
+    valuation: r.security_status === 'offering' ? v : null,
+    mySubscribedShares: r.my_shares,
+    maxSharesPerInvestor: Math.max(1, Math.floor((r.shares_offered * MAX_INVESTOR_SHARE_BPS) / 10_000)),
+    reviewNote: r.review_note,
+    mine: userId !== null && r.owner_user_id === userId,
+  }
+}
+
+/** Open and upcoming offerings, plus those that closed in the last two months. */
+export async function loadOfferings(q: Queryable, now: Date, userId: string | null): Promise<OfferingView[]> {
+  const rows = await q.query(
+    `${SELECT}
+     WHERE o.status IN ('live', 'upcoming')
+        OR (o.status IN ('funded', 'failed') AND o.settled_at >= $2)
+        OR (o.status = 'in_review' AND c.owner_user_id = $1)
+     ${ORDER}`,
+    [userId, new Date(`${addDays(now.toISOString().slice(0, 10), -60)}T00:00:00.000Z`)],
+  )
+  return rows.map((r) => toView(r, userId))
+}
+
+export async function loadOffering(q: Queryable, id: string, userId: string | null): Promise<OfferingView> {
+  const rows = await q.query(`${SELECT} WHERE o.id = $2 OR s.ticker = UPPER($2)`, [userId, id])
+  if (rows.length === 0) throw fail.notFound('That offering')
+  const view = toView(rows[0], userId)
+  if (view.status === 'in_review' && !view.mine) throw fail.notFound('That offering')
+  return view
+}
+
+export async function loadReviewQueue(q: Queryable): Promise<OfferingView[]> {
+  const rows = await q.query(`${SELECT} WHERE o.status = 'in_review' ORDER BY o.created_at`, [null])
+  return rows.map((r) => toView(r, null))
+}
+
+/** Everything a creator has listed, with what it raised and what it has paid out. */
+export async function loadStudioListings(q: Queryable, userId: string): Promise<StudioListing[]> {
+  const rows = await q.query(`${SELECT} WHERE c.owner_user_id = $1 ORDER BY o.created_at DESC`, [userId])
+  const out: StudioListing[] = []
+  for (const r of rows) {
+    const proceeds = await getBalance(q, ACCT.proceeds(r.creator_id))
+    const revenue = r.start_period
+      ? ((
+          await q.query(
+            `SELECT COALESCE(SUM(total_cents), 0)::bigint AS total FROM revenue_reports
+             WHERE creator_id = $1 AND period >= $2`,
+            [r.creator_id, r.start_period],
+          )
+        )[0].total as number)
+      : 0
+    out.push({
+      offering: toView(r, userId),
+      securityStatus: r.security_status,
+      proceedsCents: proceeds.balanceCents,
+      paidToInvestorsCents: r.total_distributed_cents,
+      revenueCents: revenue,
+      priceCents: r.security_status === 'trading' ? r.last_price_cents : null,
+      periodsPaid: r.periods_paid,
+    })
+  }
+  return out
+}

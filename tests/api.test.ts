@@ -1,0 +1,322 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type {
+  BookView,
+  MarketOverview,
+  OfferingView,
+  OpsOverview,
+  OrderResult,
+  Portfolio,
+  SecurityDetail,
+  SessionInfo,
+  StudioView,
+  WalletView,
+} from '../shared/types'
+import { testConfig } from '../server/config'
+import { createApp } from '../server/http/app'
+import { startPlatform, type Platform } from '../server/platform'
+
+/**
+ * End to end through the HTTP layer against a freshly seeded market: the
+ * journeys an investor, a creator and an operator actually take.
+ */
+
+let p: Platform
+let app: ReturnType<typeof createApp>['app']
+let close: () => void
+
+beforeAll(async () => {
+  p = await startPlatform(testConfig({ sim: { enabled: true, secondsPerDay: 8, autoPause: false, seed: 11 } }), {
+    now: new Date('2026-11-30T15:00:00Z'),
+    start: false,
+  })
+  ;({ app, close } = createApp(p))
+})
+afterAll(async () => {
+  const books = await p.scheduler.reconcileNow()
+  expect(books.checks.filter((c) => !c.ok)).toEqual([])
+  close()
+  await p.stop()
+})
+
+/** A tiny browser: keeps the session cookie and speaks JSON. */
+function client() {
+  let cookie = ''
+  const call = async <T>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
+    const res = await app.request(path, {
+      method,
+      headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(cookie ? { cookie } : {}), ...headers },
+      body: body ? JSON.stringify(body) : undefined,
+    })
+    const set = res.headers.get('set-cookie')
+    if (set) cookie = set.split(';')[0]
+    const text = await res.text()
+    return { status: res.status, body: (text ? JSON.parse(text) : null) as T }
+  }
+  return {
+    get: <T>(path: string) => call<T>('GET', path),
+    post: <T>(path: string, body: unknown = {}, headers?: Record<string, string>) => call<T>('POST', path, body, headers),
+    del: <T>(path: string) => call<T>('DELETE', path),
+    put: <T>(path: string) => call<T>('PUT', path, {}),
+  }
+}
+let n = 0
+const idem = () => `test-key-${++n}-${Date.now()}`
+
+describe('public market', () => {
+  it('serves the market without an account', async () => {
+    const c = client()
+    const session = await c.get<SessionInfo>('/api/session')
+    expect(session.body.user).toBeNull()
+    expect(session.body.demoMode).toBe(true)
+
+    const market = await c.get<MarketOverview>('/api/market')
+    expect(market.status).toBe(200)
+    expect(market.body.securities.length).toBe(12)
+    expect(market.body.index.length).toBeGreaterThan(300)
+    for (const s of market.body.securities) {
+      expect(s.priceCents).toBeGreaterThan(0)
+      expect(s.marketCapCents).toBe(s.priceCents * s.issuedShares)
+      expect(s.spark.length).toBeGreaterThan(5)
+      expect(s.remainingMonths).toBeGreaterThan(0)
+      expect(s.grade).not.toBe('—')
+    }
+
+    const detail = await c.get<SecurityDetail>('/api/securities/crct')
+    expect(detail.body.ticker).toBe('CRCT')
+    expect(detail.body.valuation?.projectedPerShare.length).toBe(detail.body.remainingMonths)
+    expect(detail.body.nextPayout?.period).toBe('2026-11')
+    expect(detail.body.position).toBeNull()
+
+    const book = await c.get<BookView>('/api/securities/CRCT/book')
+    expect(book.body.bids.length).toBeGreaterThan(0)
+    expect(book.body.asks.length).toBeGreaterThan(0)
+    expect(book.body.bids[0].priceCents).toBeLessThan(book.body.asks[0].priceCents)
+
+    expect((await c.get<unknown[]>('/api/securities/CRCT/candles?range=1Y')).body.length).toBeGreaterThan(300)
+    expect((await c.get('/api/securities/NOPE')).status).toBe(404)
+    expect((await c.get('/api/portfolio')).status).toBe(401)
+    expect((await c.post('/api/orders', {})).status).toBe(401)
+    expect((await c.get('/api/ops/overview')).status).toBe(401)
+  })
+})
+
+describe('an investor', () => {
+  it('opens a guest account, trades, cancels, and sees it all in the portfolio', async () => {
+    const c = client()
+    const guest = await c.post<{ user: { id: string; isGuest: boolean } }>('/api/auth/guest')
+    expect(guest.body.user.isGuest).toBe(true)
+
+    let pf = (await c.get<Portfolio>('/api/portfolio')).body
+    expect(pf).toMatchObject({ cashCents: 1_000_000, equityCents: 1_000_000, depositsCents: 1_000_000, positions: [] })
+
+    const book = (await c.get<BookView>('/api/securities/CRCT/book')).body
+    const ask = book.asks[0]
+
+    // Market buy: fills against the best offers, charged the 0.5% taker fee.
+    const key = idem()
+    const order = { ticker: 'CRCT', side: 'buy', type: 'market', quantity: 10, idempotencyKey: key }
+    const buy = await c.post<OrderResult>('/api/orders', order)
+    expect(buy.status).toBe(200)
+    expect(buy.body.order).toMatchObject({ status: 'filled', filledQuantity: 10, ticker: 'CRCT' })
+    expect(buy.body.fills[0].priceCents).toBe(ask.priceCents)
+    // A double-click or a network retry does not buy twice.
+    const retry = await c.post<OrderResult>('/api/orders', order)
+    expect(retry.body.replayed).toBe(true)
+    expect(retry.body.order.id).toBe(buy.body.order.id)
+
+    pf = (await c.get<Portfolio>('/api/portfolio')).body
+    expect(pf.positions).toHaveLength(1)
+    expect(pf.positions[0]).toMatchObject({ ticker: 'CRCT', quantity: 10 })
+    const spent = buy.body.fills.reduce((a, f) => a + f.priceCents * f.quantity + f.feeCents, 0)
+    expect(pf.cashCents).toBe(1_000_000 - spent)
+    expect(pf.positions[0].estNextPayoutCents).toBeGreaterThan(0)
+
+    // A resting limit order reserves cash until it is cancelled.
+    const bid = await c.post<OrderResult>('/api/orders', {
+      ticker: 'CRCT',
+      side: 'buy',
+      type: 'limit',
+      quantity: 20,
+      limitPriceCents: 500,
+      idempotencyKey: idem(),
+    })
+    expect(bid.body.order.status).toBe('open')
+    expect((await c.get<Portfolio>('/api/portfolio')).body.heldCents).toBe(20 * 500 + 50)
+    expect((await c.get<unknown[]>('/api/orders')).body).toHaveLength(1)
+    expect((await c.del<{ status: string }>(`/api/orders/${bid.body.order.id}`)).body.status).toBe('cancelled')
+    expect((await c.get<Portfolio>('/api/portfolio')).body.heldCents).toBe(0)
+
+    // Refusals come back as clear, typed errors.
+    const tooBig = await c.post<{ error: { code: string } }>('/api/orders', {
+      ticker: 'CRCT',
+      side: 'buy',
+      type: 'limit',
+      quantity: 100_000,
+      limitPriceCents: 5000,
+      idempotencyKey: idem(),
+    })
+    expect(tooBig.status).toBe(422)
+    expect(tooBig.body.error.code).toBe('INSUFFICIENT_FUNDS')
+    const bad = await c.post<{ error: { code: string } }>('/api/orders', { ticker: 'CRCT', side: 'hold', quantity: -1 })
+    expect(bad.status).toBe(400)
+
+    const detail = (await c.get<SecurityDetail>('/api/securities/CRCT')).body
+    expect(detail.position?.quantity).toBe(10)
+    await c.put('/api/watchlist/THYM')
+    expect((await c.get<string[]>('/api/watchlist')).body).toEqual(['THYM'])
+
+    const wallet = (await c.get<WalletView>('/api/wallet')).body
+    expect(wallet.statement[0].kind).toBe('trade')
+    const dep = { amountCents: 500_000, idempotencyKey: idem() }
+    await c.post('/api/wallet/deposit', dep)
+    const after = (await c.post<WalletView>('/api/wallet/deposit', dep)).body
+    expect(after.cashCents).toBe(wallet.cashCents + 500_000)
+    expect((await c.post('/api/wallet/deposit', { amountCents: 99_999_999, idempotencyKey: idem() })).status).toBe(400)
+  })
+
+  it('subscribes to a live offering, within the per-investor cap', async () => {
+    const c = client()
+    await c.post('/api/auth/guest')
+    const offerings = (await c.get<OfferingView[]>('/api/offerings')).body
+    const live = offerings.filter((o) => o.status === 'live')
+    expect(live.length).toBe(3)
+    expect(offerings.some((o) => o.status === 'upcoming')).toBe(true)
+    const o = live.find((x) => x.ticker === 'BYTE')!
+    expect(o.irrBps).not.toBeNull()
+
+    const sub = await c.post<OfferingView>(`/api/offerings/${o.id}/subscribe`, { shares: 50, idempotencyKey: idem() })
+    expect(sub.status).toBe(200)
+    expect(sub.body.mySubscribedShares).toBe(50)
+    expect(sub.body.sharesSubscribed).toBe(o.sharesSubscribed + 50)
+
+    const pf = (await c.get<Portfolio>('/api/portfolio')).body
+    expect(pf.escrowCents).toBe(50 * o.priceCents)
+    expect(pf.equityCents).toBe(1_000_000) // money in escrow is still theirs
+    expect(pf.pending[0]).toMatchObject({ ticker: 'BYTE', shares: 50 })
+
+    const over = await c.post<{ error: { code: string } }>(`/api/offerings/${o.id}/subscribe`, {
+      shares: o.maxSharesPerInvestor,
+      idempotencyKey: idem(),
+    })
+    expect(over.body.error.code).toMatch(/INVESTOR_CAP|INSUFFICIENT_FUNDS/)
+  })
+
+  it('registers with a password and signs back in', async () => {
+    const c = client()
+    const email = `ada${Date.now()}@example.test`
+    const reg = await c.post<{ user: { email: string } }>('/api/auth/register', {
+      email,
+      password: 'correct horse battery',
+      displayName: 'Ada',
+    })
+    expect(reg.status).toBe(200)
+    expect((await c.get<Portfolio>('/api/portfolio')).body.cashCents).toBe(1_000_000)
+    await c.post('/api/auth/logout')
+    expect((await c.get('/api/portfolio')).status).toBe(401)
+
+    const other = client()
+    expect((await other.post('/api/auth/login', { email, password: 'wrong password' })).status).toBe(401)
+    expect((await other.post('/api/auth/login', { email, password: 'correct horse battery' })).status).toBe(200)
+    expect((await other.get<SessionInfo>('/api/session')).body.user?.email).toBe(email)
+    expect((await client().post('/api/auth/register', { email, password: 'another password', displayName: 'Eve' })).status).toBe(409)
+    expect((await client().post('/api/auth/register', { email: 'x@example.test', password: 'short', displayName: 'Eve' })).status).toBe(400)
+  })
+
+  it('shows the seeded demo portfolio with a year of history', async () => {
+    const c = client()
+    await c.post('/api/auth/demo', { persona: 'investor' })
+    const pf = (await c.get<Portfolio>('/api/portfolio')).body
+    expect(pf.positions.length).toBeGreaterThanOrEqual(8)
+    expect(pf.incomeCents).toBeGreaterThan(100_000)
+    expect(pf.equityCents).toBe(pf.cashCents + pf.investedCents + pf.escrowCents)
+    expect(pf.totalReturnCents).toBe(pf.equityCents - 2_500_000)
+    expect((await c.get<unknown[]>('/api/portfolio/history?range=ALL')).body.length).toBeGreaterThan(400)
+    expect((await c.get<unknown[]>('/api/portfolio/income')).body.length).toBeGreaterThan(10)
+    expect((await c.get<unknown[]>('/api/portfolio/activity')).body.length).toBeGreaterThan(20)
+    expect((await c.get<unknown[]>('/api/notifications')).body.length).toBeGreaterThan(5)
+    expect((await c.get('/api/ops/overview')).status).toBe(403)
+  })
+})
+
+describe('a creator', () => {
+  it('applies to list, is reviewed, and the offering opens', async () => {
+    const c = client()
+    await c.post('/api/auth/guest')
+    const application = {
+      name: 'Glass Lantern',
+      handle: 'glasslantern',
+      category: 'Art & Design',
+      tagline: 'Stained glass, start to finish.',
+      bio: 'A glass artist documenting large commissions from sketch to installation.',
+      subscribers: 180_000,
+      monthlyRevenueCents: 2_400_000,
+      growthAnnualBps: 3000,
+      mix: { ads: 40, sponsors: 30, merch: 20, memberships: 10 },
+      eligibleSources: ['ads', 'sponsors', 'merch', 'memberships'],
+      ticker: 'glas',
+      revenueShareBps: 1000,
+      termMonths: 48,
+      raiseCents: 8_000_000,
+      useOfFunds: 'A larger kiln and a studio assistant for two years.',
+    }
+    const applied = await c.post<{ offeringId: string; ticker: string }>('/api/studio/apply', application)
+    expect(applied.status).toBe(200)
+    expect(applied.body.ticker).toBe('GLAS')
+    expect((await c.post<{ error: { code: string } }>('/api/studio/apply', { ...application, ticker: 'CRCT' })).body.error.code).toBe(
+      'TICKER_TAKEN',
+    )
+    expect((await c.post('/api/studio/apply', { ...application, ticker: 'GLSX', revenueShareBps: 9000 })).status).toBe(400)
+
+    const studio = (await c.get<StudioView>('/api/studio')).body
+    expect(studio.listings).toHaveLength(1)
+    const listing = studio.listings[0].offering
+    expect(listing).toMatchObject({ status: 'in_review', ticker: 'GLAS', mine: true, targetCents: 8_000_000 })
+    // The model has valued it from the track record, so the creator can see how the price compares.
+    expect(listing.fairValueCents).toBeGreaterThan(0)
+    expect(Math.abs(listing.monthlyRevenueCents - 2_400_000)).toBeLessThan(700_000)
+
+    // Not public until reviewed.
+    expect((await client().get(`/api/offerings/${applied.body.offeringId}`)).status).toBe(404)
+
+    const ops = client()
+    await ops.post('/api/auth/demo', { persona: 'ops' })
+    const overview = (await ops.get<OpsOverview>('/api/ops/overview')).body
+    expect(overview.reviewQueue.map((o) => o.ticker)).toContain('GLAS')
+    await ops.post(`/api/ops/offerings/${applied.body.offeringId}/review`, { decision: 'approve', note: 'Looks right.' })
+
+    const open = (await client().get<OfferingView>(`/api/offerings/${applied.body.offeringId}`)).body
+    expect(open.status).toBe('live')
+    expect(open.creator.verified).toBe(true)
+  })
+})
+
+describe('operations', () => {
+  it('reports balanced books, exposes the journal, and guards its doors', async () => {
+    const ops = client()
+    await ops.post('/api/auth/demo', { persona: 'ops' })
+    const run = await ops.post<{ ok: boolean; checks: { ok: boolean }[] }>('/api/ops/reconcile')
+    expect(run.body.ok).toBe(true)
+    expect(run.body.checks.length).toBeGreaterThanOrEqual(12)
+
+    const overview = (await ops.get<OpsOverview>('/api/ops/overview')).body
+    expect(overview.reconciliation?.ok).toBe(true)
+    expect(overview.trialBalance.reduce((a, r) => a + r.balanceCents, 0)).toBe(0)
+    expect(overview.listed).toBe(12)
+
+    const journal = (await ops.get<{ lines: { amountCents: number }[] }[]>('/api/ops/journal')).body
+    expect(journal.length).toBeGreaterThan(10)
+    for (const e of journal) expect(e.lines.reduce((a, l) => a + l.amountCents, 0)).toBe(0)
+
+    expect((await ops.post<{ paused: boolean }>('/api/ops/clock', { paused: true })).body.paused).toBe(true)
+    expect((await ops.post<{ secondsPerDay: number }>('/api/ops/clock', { secondsPerDay: 4 })).body.secondsPerDay).toBe(4)
+    expect((await ops.post('/api/ops/clock', { secondsPerDay: 1 })).status).toBe(400)
+    expect((await ops.get<unknown[]>('/api/ops/audit')).body.length).toBeGreaterThan(2)
+  })
+
+  it('refuses cross-site writes', async () => {
+    const c = client()
+    const res = await c.post('/api/auth/guest', {}, { origin: 'https://evil.example', host: 'localhost' })
+    expect(res.status).toBe(403)
+    expect((await client().get<{ status: string }>('/api/health')).body.status).toBe('ok')
+  })
+})
