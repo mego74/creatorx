@@ -6,7 +6,7 @@ import type { Queryable, Row } from '../db'
 import { ACCT, getBalance } from '../domain/ledger'
 import { MAX_INVESTOR_SHARE_BPS } from '../domain/offerings'
 import { fail } from '../errors'
-import { creatorCard } from './market'
+import { creatorCard, type Viewer } from './market'
 
 const SELECT = `
   SELECT o.*, s.ticker, s.revenue_share_bps, s.term_months, s.eligible_sources, s.fair_value_cents, s.valuation,
@@ -27,7 +27,8 @@ const ORDER = `
   ORDER BY CASE o.status WHEN 'live' THEN 0 WHEN 'upcoming' THEN 1 WHEN 'in_review' THEN 2 ELSE 3 END,
            COALESCE(o.settled_at, o.closes_at) DESC NULLS LAST, s.ticker`
 
-function toView(r: Row, userId: string | null): OfferingView {
+function toView(r: Row, userId: string | null, staff = false): OfferingView {
+  const mine = userId !== null && r.owner_user_id === userId
   const v = r.valuation as StoredValuationView | null
   const sources = r.eligible_sources as Source[]
   const implied = v ? irr(v.projectedPerShare, r.price_cents) : null
@@ -61,8 +62,9 @@ function toView(r: Row, userId: string | null): OfferingView {
     valuation: r.security_status === 'offering' ? v : null,
     mySubscribedShares: r.my_shares,
     maxSharesPerInvestor: Math.max(1, Math.floor((r.shares_offered * MAX_INVESTOR_SHARE_BPS) / 10_000)),
-    reviewNote: r.review_note,
-    mine: userId !== null && r.owner_user_id === userId,
+    // What a reviewer wrote is for the applicant and for staff.
+    reviewNote: mine || staff ? r.review_note : null,
+    mine,
   }
 }
 
@@ -79,17 +81,20 @@ export async function loadOfferings(q: Queryable, now: Date, userId: string | nu
   return rows.map((r) => toView(r, userId))
 }
 
-export async function loadOffering(q: Queryable, id: string, userId: string | null): Promise<OfferingView> {
-  const rows = await q.query(`${SELECT} WHERE o.id = $2 OR s.ticker = UPPER($2)`, [userId, id])
+/** One offering. An application in review, or one that was turned down, exists only for its owner and for staff. */
+export async function loadOffering(q: Queryable, id: string, viewer: Viewer): Promise<OfferingView> {
+  const staff = viewer?.role === 'admin'
+  const rows = await q.query(`${SELECT} WHERE o.id = $2 OR s.ticker = UPPER($2)`, [viewer?.id ?? null, id])
   if (rows.length === 0) throw fail.notFound('That offering')
-  const view = toView(rows[0], userId)
-  if (view.status === 'in_review' && !view.mine) throw fail.notFound('That offering')
+  const view = toView(rows[0], viewer?.id ?? null, staff)
+  const unlisted = view.status === 'in_review' || view.status === 'rejected'
+  if (unlisted && !view.mine && !staff) throw fail.notFound('That offering')
   return view
 }
 
 export async function loadReviewQueue(q: Queryable): Promise<OfferingView[]> {
   const rows = await q.query(`${SELECT} WHERE o.status = 'in_review' ORDER BY o.created_at`, [null])
-  return rows.map((r) => toView(r, null))
+  return rows.map((r) => toView(r, null, true))
 }
 
 /** Everything a creator has listed, with what it raised and what it has paid out. */

@@ -361,14 +361,14 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
     return c.json({ ...overviewCache.value, clock: p.clock.state() })
   })
 
-  app.get('/api/securities/:ticker', async (c) =>
-    c.json(await loadDetail(db, now(), c.req.param('ticker'), c.get('user')?.id)),
-  )
+  app.get('/api/securities/:ticker', async (c) => c.json(await loadDetail(db, now(), c.req.param('ticker'), c.get('user'))))
   app.get('/api/securities/:ticker/candles', async (c) =>
-    c.json(await loadCandles(db, now(), c.req.param('ticker'), c.req.query('range') ?? '3M')),
+    c.json(await loadCandles(db, now(), c.req.param('ticker'), c.req.query('range') ?? '3M', c.get('user'))),
   )
-  app.get('/api/securities/:ticker/fundamentals', async (c) => c.json(await loadFundamentals(db, c.req.param('ticker'))))
-  app.get('/api/securities/:ticker/book', async (c) => c.json(await loadBook(db, c.req.param('ticker'))))
+  app.get('/api/securities/:ticker/fundamentals', async (c) =>
+    c.json(await loadFundamentals(db, c.req.param('ticker'), c.get('user'))),
+  )
+  app.get('/api/securities/:ticker/book', async (c) => c.json(await loadBook(db, c.req.param('ticker'), c.get('user'))))
   app.get('/api/news', async (c) => {
     const limit = Math.min(100, Math.max(1, Number(c.req.query('limit') ?? 30) || 30))
     return c.json(await loadNews(db, limit, c.req.query('ticker')?.toUpperCase()))
@@ -410,7 +410,7 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
   // ------------------------------------------------------------- trading ----
   app.post('/api/orders/preview', requireUser, async (c) => {
     const input = await body(c, schemas.preview)
-    const sec = await securityByTicker(db, input.ticker)
+    const sec = await securityByTicker(db, input.ticker, me(c))
     const preview = await previewOrder(db, ex.ctx, {
       userId: me(c).id,
       securityId: sec.id,
@@ -426,7 +426,7 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
     const user = me(c)
     limiter.check(`order:${user.id}`, 120, 60_000)
     const input = await body(c, schemas.order)
-    const sec = await securityByTicker(db, input.ticker)
+    const sec = await securityByTicker(db, input.ticker, user)
     const result = await ex.exec((tx, fx) =>
       placeOrder(
         tx,
@@ -463,7 +463,7 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
 
   // ----------------------------------------------------------- offerings ----
   app.get('/api/offerings', async (c) => c.json(await loadOfferings(db, now(), c.get('user')?.id ?? null)))
-  app.get('/api/offerings/:id', async (c) => c.json(await loadOffering(db, c.req.param('id'), c.get('user')?.id ?? null)))
+  app.get('/api/offerings/:id', async (c) => c.json(await loadOffering(db, c.req.param('id'), c.get('user'))))
 
   app.post('/api/offerings/:id/subscribe', requireUser, async (c) => {
     const user = me(c)
@@ -473,7 +473,7 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
     await ex.exec((tx, fx) =>
       subscribe(tx, ex.ctx, { userId: user.id, offeringId: id, shares: input.shares, idempotencyKey: input.idempotencyKey }, fx),
     )
-    return c.json(await loadOffering(db, id, user.id))
+    return c.json(await loadOffering(db, id, user))
   })
 
   // ------------------------------------------------------------- account ----
@@ -516,12 +516,12 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
     return c.json(rows.map((r) => r.ticker))
   })
   app.put('/api/watchlist/:ticker', requireUser, async (c) => {
-    const sec = await securityByTicker(db, c.req.param('ticker'))
+    const sec = await securityByTicker(db, c.req.param('ticker'), me(c))
     await db.query('INSERT INTO watchlist (user_id, security_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [me(c).id, sec.id])
     return c.json({ ok: true })
   })
   app.delete('/api/watchlist/:ticker', requireUser, async (c) => {
-    const sec = await securityByTicker(db, c.req.param('ticker'))
+    const sec = await securityByTicker(db, c.req.param('ticker'), me(c))
     await db.query('DELETE FROM watchlist WHERE user_id = $1 AND security_id = $2', [me(c).id, sec.id])
     return c.json({ ok: true })
   })

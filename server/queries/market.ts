@@ -140,10 +140,15 @@ export async function loadIndex(q: Queryable, now: Date, days = 365): Promise<In
 }
 
 export async function loadNews(q: Queryable, limit = 30, ticker?: string): Promise<NewsItem[]> {
+  // Nothing is said about a creator whose application is in review or was turned down.
   const rows = await q.query(
     `SELECT e.type, e.title, e.body, e.sim_time, s.ticker
      FROM market_events e LEFT JOIN securities s ON s.id = e.security_id
      WHERE ($2::text IS NULL OR s.ticker = $2)
+       AND NOT EXISTS (
+         SELECT 1 FROM securities hs JOIN offerings ho ON ho.security_id = hs.id
+         WHERE ho.status IN ('in_review', 'rejected')
+           AND (hs.id = e.security_id OR (e.security_id IS NULL AND hs.creator_id = e.creator_id)))
      ORDER BY e.seq DESC LIMIT $1`,
     [limit, ticker ?? null],
   )
@@ -186,9 +191,29 @@ export async function loadOverview(q: Queryable, now: Date, clock: ClockState): 
   }
 }
 
-export async function securityByTicker(q: Queryable, ticker: string): Promise<Row> {
-  const row = await maybeOne(q, 'SELECT * FROM securities WHERE ticker = $1', [ticker.toUpperCase()])
-  if (!row) throw fail.notFound(`${ticker.toUpperCase()}`)
+/** Who is looking: nobody in particular, or a signed-in person. */
+export type Viewer = { id: string; role: string } | null
+
+/**
+ * The security behind a ticker, as far as this viewer may know of it.
+ *
+ * An application that is still in review, or was turned down, is the
+ * applicant's business: to everyone but its owner and staff the ticker does
+ * not exist. Every read by ticker goes through here, so the rule cannot be
+ * forgotten on one endpoint.
+ */
+export async function securityByTicker(q: Queryable, ticker: string, viewer: Viewer): Promise<Row> {
+  const symbol = ticker.toUpperCase()
+  const row = await maybeOne(
+    q,
+    `SELECT s.*, o.status AS offering_status, c.owner_user_id
+     FROM securities s JOIN creators c ON c.id = s.creator_id LEFT JOIN offerings o ON o.security_id = s.id
+     WHERE s.ticker = $1`,
+    [symbol],
+  )
+  if (!row) throw fail.notFound(symbol)
+  const unlisted = row.offering_status === 'in_review' || row.offering_status === 'rejected'
+  if (unlisted && !(viewer && (viewer.role === 'admin' || viewer.id === row.owner_user_id))) throw fail.notFound(symbol)
   return row
 }
 
@@ -229,8 +254,9 @@ export async function loadPositions(q: Queryable, userId: string, ticker?: strin
   return rows.map(toPosition)
 }
 
-export async function loadDetail(q: Queryable, now: Date, ticker: string, userId?: string): Promise<SecurityDetail> {
-  const sec = await securityByTicker(q, ticker)
+export async function loadDetail(q: Queryable, now: Date, ticker: string, viewer: Viewer): Promise<SecurityDetail> {
+  const userId = viewer?.id
+  const sec = await securityByTicker(q, ticker, viewer)
   if (sec.status === 'offering' || sec.status === 'cancelled') {
     throw fail.conflict('NOT_LISTED', `${sec.ticker} is not trading yet.`)
   }
@@ -277,8 +303,8 @@ export async function loadDetail(q: Queryable, now: Date, ticker: string, userId
 
 const RANGE_DAYS: Record<string, number> = { '1W': 7, '1M': 30, '3M': 91, '6M': 182, '1Y': 365, ALL: 10_000 }
 
-export async function loadCandles(q: Queryable, now: Date, ticker: string, range: string): Promise<Candle[]> {
-  const sec = await securityByTicker(q, ticker)
+export async function loadCandles(q: Queryable, now: Date, ticker: string, range: string, viewer: Viewer): Promise<Candle[]> {
+  const sec = await securityByTicker(q, ticker, viewer)
   const days = RANGE_DAYS[range] ?? RANGE_DAYS['3M']
   const rows = await q.query(
     `SELECT day, open_cents, high_cents, low_cents, close_cents, volume, fair_value_cents
@@ -296,8 +322,8 @@ export async function loadCandles(q: Queryable, now: Date, ticker: string, range
   }))
 }
 
-export async function loadFundamentals(q: Queryable, ticker: string): Promise<Fundamentals> {
-  const sec = await securityByTicker(q, ticker)
+export async function loadFundamentals(q: Queryable, ticker: string, viewer: Viewer): Promise<Fundamentals> {
+  const sec = await securityByTicker(q, ticker, viewer)
   const sources = sec.eligible_sources as Source[]
   const reports = await q.query(
     `SELECT * FROM revenue_reports WHERE creator_id = $1 ORDER BY period DESC LIMIT 36`,
@@ -329,8 +355,8 @@ export async function loadFundamentals(q: Queryable, ticker: string): Promise<Fu
   }
 }
 
-export async function loadBook(q: Queryable, ticker: string): Promise<BookView> {
-  const sec = await securityByTicker(q, ticker)
+export async function loadBook(q: Queryable, ticker: string, viewer: Viewer): Promise<BookView> {
+  const sec = await securityByTicker(q, ticker, viewer)
   const book = await getBook(q, sec.id, 8)
   const trades = await q.query(
     `SELECT id, price_cents, quantity, taker_side, sim_time FROM trades WHERE security_id = $1

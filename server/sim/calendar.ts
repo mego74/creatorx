@@ -36,10 +36,16 @@ export async function closeMonth(
     sim_state: SimState | Record<string, never>
   }>(`SELECT id, slug, name, sim_params, sim_state FROM creators WHERE sim_params <> '{}'::jsonb ORDER BY slug`)
 
-  const securities = await tx.query<{ id: string; creator_id: string; ticker: string; status: string }>(
-    `SELECT id, creator_id, ticker, status FROM securities WHERE status IN ('trading', 'offering') ORDER BY ticker`,
+  const securities = await tx.query<{ id: string; creator_id: string; ticker: string; status: string; offering_status: string | null }>(
+    `SELECT s.id, s.creator_id, s.ticker, s.status, o.status AS offering_status
+     FROM securities s LEFT JOIN offerings o ON o.security_id = s.id
+     WHERE s.status IN ('trading', 'offering') ORDER BY s.ticker`,
   )
-  const byCreator = new Map(securities.map((s) => [s.creator_id, s]))
+  // News is only published about creators the public can already see: an application
+  // still in review keeps building its track record, but nothing is said about it.
+  const byCreator = new Map(
+    securities.filter((s) => s.status === 'trading' || s.offering_status !== 'in_review').map((s) => [s.creator_id, s]),
+  )
   // Revenue is only routed through the platform for creators with a contract in force this period.
   const collecting = new Set(
     (
@@ -77,18 +83,19 @@ export async function closeMonth(
     reports++
     await tx.query('UPDATE creators SET sim_state = $2::jsonb WHERE id = $1', [c.id, JSON.stringify(month.state)])
     const sec = byCreator.get(c.id)
+    if (!sec) continue
     for (const e of month.events) {
       await recordEvent(tx, fx, {
         type: e.type,
         creatorId: c.id,
-        securityId: sec?.id ?? null,
-        ticker: sec?.ticker ?? null,
+        securityId: sec.id,
+        ticker: sec.ticker,
         title: e.title,
         body: e.body,
         data: { period },
         simTime: ctx.clock.now(),
       })
-      if (sec) shocks.set(sec.id, (shocks.get(sec.id) ?? 0) + e.sentiment)
+      shocks.set(sec.id, (shocks.get(sec.id) ?? 0) + e.sentiment)
     }
   }
 

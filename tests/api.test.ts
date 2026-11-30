@@ -275,18 +275,56 @@ describe('a creator', () => {
     expect(listing.fairValueCents).toBeGreaterThan(0)
     expect(Math.abs(listing.monthlyRevenueCents - 2_400_000)).toBeLessThan(700_000)
 
-    // Not public until reviewed.
-    expect((await client().get(`/api/offerings/${applied.body.offeringId}`)).status).toBe(404)
+    // Not public until reviewed: to anyone but the applicant and staff, the ticker does not exist.
+    const stranger = client()
+    await stranger.post('/api/auth/guest')
+    const doors = [
+      `/api/offerings/${applied.body.offeringId}`,
+      '/api/offerings/GLAS',
+      '/api/securities/GLAS',
+      '/api/securities/GLAS/fundamentals',
+      '/api/securities/GLAS/candles',
+      '/api/securities/GLAS/book',
+    ]
+    for (const path of doors) {
+      expect([path, (await client().get(path)).status]).toEqual([path, 404])
+      expect([path, (await stranger.get(path)).status]).toEqual([path, 404])
+    }
+    expect((await stranger.put('/api/watchlist/GLAS')).status).toBe(404)
+    expect((await stranger.post('/api/orders/preview', { ticker: 'GLAS', side: 'buy', type: 'market', quantity: 1 })).status).toBe(404)
+    expect((await client().get<unknown[]>('/api/news?ticker=GLAS')).body).toEqual([])
+    expect((await client().get<OfferingView[]>('/api/offerings')).body.map((o) => o.ticker)).not.toContain('GLAS')
+    // The applicant sees their own track record.
+    const own = await c.get<{ revenue: unknown[] }>('/api/securities/GLAS/fundamentals')
+    expect(own.status).toBe(200)
+    expect(own.body.revenue).toHaveLength(12)
 
     const ops = client()
     await ops.post('/api/auth/demo', { persona: 'ops' })
     const overview = (await ops.get<OpsOverview>('/api/ops/overview')).body
     expect(overview.reviewQueue.map((o) => o.ticker)).toContain('GLAS')
+    expect((await ops.get(`/api/offerings/${applied.body.offeringId}`)).status).toBe(200)
+    expect((await ops.get('/api/securities/GLAS/fundamentals')).status).toBe(200)
     await ops.post(`/api/ops/offerings/${applied.body.offeringId}/review`, { decision: 'approve', note: 'Looks right.' })
 
     const open = (await client().get<OfferingView>(`/api/offerings/${applied.body.offeringId}`)).body
     expect(open.status).toBe('live')
     expect(open.creator.verified).toBe(true)
+    // What the reviewer wrote stays between staff and the applicant.
+    expect(open.reviewNote).toBeNull()
+    expect((await c.get<OfferingView>(`/api/offerings/${applied.body.offeringId}`)).body.reviewNote).toBe('Looks right.')
+    expect((await client().get('/api/securities/GLAS/fundamentals')).status).toBe(200)
+
+    // A second application is turned down. It stays visible to its owner, with the reason, and to nobody else.
+    const second = await c.post<{ offeringId: string }>('/api/studio/apply', { ...application, name: 'Glass Lantern Two', ticker: 'GLTW' })
+    expect(second.status).toBe(200)
+    await ops.post(`/api/ops/offerings/${second.body.offeringId}/review`, { decision: 'reject', note: 'The figures could not be verified.' })
+    for (const path of [`/api/offerings/${second.body.offeringId}`, '/api/offerings/GLTW', '/api/securities/GLTW/fundamentals', '/api/securities/GLTW/book']) {
+      expect([path, (await client().get(path)).status]).toEqual([path, 404])
+      expect([path, (await stranger.get(path)).status]).toEqual([path, 404])
+    }
+    const rejected = await c.get<OfferingView>(`/api/offerings/${second.body.offeringId}`)
+    expect(rejected.body).toMatchObject({ status: 'rejected', mine: true, reviewNote: 'The figures could not be verified.' })
   })
 })
 
