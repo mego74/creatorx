@@ -11,7 +11,7 @@ import type {
 } from '../../shared/types'
 import { one, type Queryable, type Row } from '../db'
 import { ACCT, getBalance, statement } from '../domain/ledger'
-import { loadPositions } from './market'
+import { loadPositions, rangeDays } from './market'
 
 /** Paper money a single account may add in total. */
 export const DEPOSIT_LIMIT_CENTS = 25_000_000
@@ -86,10 +86,8 @@ export async function loadPortfolio(q: Queryable, now: Date, userId: string): Pr
   }
 }
 
-const RANGE_DAYS: Record<string, number> = { '1W': 7, '1M': 30, '3M': 91, '6M': 182, '1Y': 365, ALL: 10_000 }
-
 export async function loadEquityHistory(q: Queryable, now: Date, userId: string, range: string): Promise<EquityPoint[]> {
-  const days = RANGE_DAYS[range] ?? RANGE_DAYS['3M']
+  const days = rangeDays(range)
   const rows = await q.query(
     `SELECT day, equity_cents FROM portfolio_snapshots WHERE user_id = $1 AND day >= $2 ORDER BY day`,
     [userId, addDays(dayKey(now), -days)],

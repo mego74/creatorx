@@ -301,11 +301,21 @@ export async function loadDetail(q: Queryable, now: Date, ticker: string, viewer
   }
 }
 
-const RANGE_DAYS: Record<string, number> = { '1W': 7, '1M': 30, '3M': 91, '6M': 182, '1Y': 365, ALL: 10_000 }
+const RANGE_DAYS = new Map([
+  ['1W', 7],
+  ['1M', 30],
+  ['3M', 91],
+  ['6M', 182],
+  ['1Y', 365],
+  ['ALL', 10_000],
+])
+
+/** Days of history behind a chart range. Anything unrecognised gets the default three months. */
+export const rangeDays = (range: string): number => RANGE_DAYS.get(range) ?? 91
 
 export async function loadCandles(q: Queryable, now: Date, ticker: string, range: string, viewer: Viewer): Promise<Candle[]> {
   const sec = await securityByTicker(q, ticker, viewer)
-  const days = RANGE_DAYS[range] ?? RANGE_DAYS['3M']
+  const days = rangeDays(range)
   const rows = await q.query(
     `SELECT day, open_cents, high_cents, low_cents, close_cents, volume, fair_value_cents
      FROM candles WHERE security_id = $1 AND day >= $2 ORDER BY day`,

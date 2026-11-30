@@ -360,6 +360,52 @@ describe('operations', () => {
   })
 })
 
+describe('odd requests', () => {
+  it('answers a retried deposit the way it answered the first time, even at the limit', async () => {
+    // An account that starts just under the paper-money limit.
+    const rich = createApp({ ...p, config: { ...p.config, startingCashCents: 24_000_000 } })
+    let cookie = ''
+    const call = async (method: string, path: string, body?: unknown) => {
+      const res = await rich.app.request(path, {
+        method,
+        headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(cookie ? { cookie } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+      })
+      cookie = res.headers.get('set-cookie')?.split(';')[0] ?? cookie
+      return { status: res.status, body: (await res.json()) as any }
+    }
+    await call('POST', '/api/auth/guest', {})
+    const deposit = { amountCents: 1_000_000, idempotencyKey: idem() }
+    const first = await call('POST', '/api/wallet/deposit', deposit)
+    expect(first.status).toBe(200)
+    expect(first.body).toMatchObject({ cashCents: 25_000_000, depositedCents: 25_000_000 })
+
+    // The response was lost and the app sends it again: same answer, and the money is not added twice.
+    const retry = await call('POST', '/api/wallet/deposit', deposit)
+    expect(retry.status).toBe(200)
+    expect(retry.body).toMatchObject({ cashCents: 25_000_000, depositedCents: 25_000_000 })
+
+    // A new deposit is a different matter.
+    const more = await call('POST', '/api/wallet/deposit', { amountCents: 100, idempotencyKey: idem() })
+    expect(more.status).toBe(409)
+    expect(more.body.error.code).toBe('DEPOSIT_LIMIT')
+    rich.close()
+  })
+
+  it('treats an unknown chart range as the default instead of failing', async () => {
+    const c = client()
+    await c.post('/api/auth/demo', { persona: 'investor' })
+    const usual = (await c.get<unknown[]>('/api/securities/CRCT/candles?range=3M')).body
+    expect(usual.length).toBeGreaterThan(60)
+    for (const range of ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'nonsense', '']) {
+      const candles = await c.get<unknown[]>(`/api/securities/CRCT/candles?range=${range}`)
+      expect([range, candles.status, candles.body.length]).toEqual([range, 200, usual.length])
+      expect([range, (await c.get(`/api/portfolio/history?range=${range}`)).status]).toEqual([range, 200])
+    }
+    expect((await c.get<unknown[]>('/api/securities/CRCT/candles?range=1W')).body.length).toBeLessThan(usual.length)
+  })
+})
+
 describe('the front door', () => {
   const json = { 'content-type': 'application/json' }
   /** The same platform behind one reverse proxy, with its own rate-limit counters. */

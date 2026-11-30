@@ -490,13 +490,15 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
     limiter.check(`deposit:${user.id}`, 10, 60_000)
     const input = await body(c, schemas.deposit)
     await ex.exec(async (tx, fx) => {
+      const idempotencyKey = `deposit:${user.id}:${input.idempotencyKey}`
+      // A retry of a deposit that already went through is answered as before, not judged
+      // again against a limit that the deposit itself has since used up.
+      if (await maybeOne(tx, 'SELECT 1 FROM journal_entries WHERE idempotency_key = $1', [idempotencyKey])) return
       const already = await totalDeposits(tx, user.id)
       if (already + input.amountCents > DEPOSIT_LIMIT_CENTS) {
         throw fail.conflict('DEPOSIT_LIMIT', 'That would take you past the paper-money limit for one account.')
       }
-      await depositPaper(tx, user.id, input.amountCents, now(), {
-        idempotencyKey: `deposit:${user.id}:${input.idempotencyKey}`,
-      })
+      await depositPaper(tx, user.id, input.amountCents, now(), { idempotencyKey })
       fx.users.add(user.id)
     })
     return c.json(await loadWallet(db, user.id))
