@@ -21,6 +21,8 @@ import type { House } from './seed'
 const LEVELS = 4
 const MAX_REQUOTES_PER_TICK = 4
 const REQUOTE_THRESHOLD = 0.003
+/** After a refused requote, leave that security alone for this long (real time) before trying again. */
+const REQUOTE_COOLDOWN_MS = 15_000
 /** Crowd orders per security per market day. */
 const FLOW_RATE = 1.1
 const ANCHOR_SHARE = 0.15
@@ -39,6 +41,7 @@ export class MarketSim {
   private readonly rng: Rng
   private sentiment = new Map<string, number>()
   private lastQuote = new Map<string, number>()
+  private requoteAfter = new Map<string, number>()
   private resting: { orderId: string; userId: string; expires: number }[] = []
   private anchored = new Set<string>()
   private lastSim = 0
@@ -155,6 +158,7 @@ export class MarketSim {
         inventory: inv,
         issued: sec.issued_shares,
       })
+      if ((this.requoteAfter.get(sec.id) ?? 0) > Date.now()) continue
       const last = this.lastQuote.get(sec.id)
       const q = quoted.get(sec.id) ?? { buy: 0, sell: 0 }
       const moved = last ? Math.abs(ref / last - 1) : 1
@@ -164,7 +168,17 @@ export class MarketSim {
     wants.sort((a, b) => b.urgency - a.urgency)
     for (const w of wants.slice(0, MAX_REQUOTES_PER_TICK)) {
       const quotes = ladder({ refCents: w.ref, inventory: w.inv, issued: w.sec.issued_shares, levels: LEVELS })
-      await this.ex.exec((tx, fx) => replaceQuotes(tx, this.ex.ctx, this.house.mm, w.sec.id, quotes, fx))
+      try {
+        await this.ex.exec((tx, fx) => replaceQuotes(tx, this.ex.ctx, this.house.mm, w.sec.id, quotes, fx))
+      } catch (err) {
+        if (!(err instanceof DomainError)) throw err
+        // A refusal (the maker is short of cash, the security just stopped trading) rolls that
+        // requote back and leaves its old quotes standing. It must not stop the rest of the
+        // market, and it is not recorded as quoted, so it is tried again after a pause.
+        this.requoteAfter.set(w.sec.id, Date.now() + REQUOTE_COOLDOWN_MS)
+        log.warn('market maker could not requote', { ticker: w.sec.ticker, code: err.code, reason: err.message })
+        continue
+      }
       this.lastQuote.set(w.sec.id, w.ref)
       this.stats.requotes++
     }

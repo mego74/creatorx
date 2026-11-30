@@ -6,12 +6,16 @@ import { testConfig } from '../server/config'
 import { openDb } from '../server/db'
 import { Effects } from '../server/domain/context'
 import { ACCT, getBalance } from '../server/domain/ledger'
+import { fail } from '../server/errors'
+import type { Exchange } from '../server/exchange'
 import { approveOffering, settleOffering } from '../server/domain/offerings'
 import { applyToList } from '../server/domain/studio'
 import { createUser } from '../server/domain/users'
 import { startPlatform, type Platform } from '../server/platform'
+import { loadEquityHistory } from '../server/queries/portfolio'
 import { Scheduler } from '../server/sim/scheduler'
-import { closeMonth, dueOfferings, openDay, snapshotPortfolios } from '../server/sim/calendar'
+import { closeMonth, dueOfferings, getState, openDay, setState, snapshotPortfolios } from '../server/sim/calendar'
+import { MarketSim } from '../server/sim/market'
 import { SimClock } from '../server/lib/clock'
 import { addDays, dayKey, dayStart } from '../shared/time'
 
@@ -140,6 +144,37 @@ describe('day roll', () => {
     expect(demo.equity_cents).toBeGreaterThan(demo.cash_cents)
   })
 
+  it('stores a snapshot only when the value changed, and fills the gaps when read', async () => {
+    // Two more days close with nothing happening: no account gets a new row.
+    await snapshotPortfolios(p.db, '2026-12-02')
+    await snapshotPortfolios(p.db, '2026-12-03')
+    const quiet = await p.db.query(`SELECT COUNT(*) AS n FROM portfolio_snapshots WHERE day IN ('2026-12-02', '2026-12-03')`)
+    expect(quiet[0].n).toBe(0)
+
+    // The chart still has a point for every day the calendar has closed.
+    const calendar = await getState(p.db, 'calendar')
+    await setState(p.db, 'calendar', { lastDay: '2026-12-04' })
+    try {
+      const history = await loadEquityHistory(p.db, new Date('2026-12-04T10:00:00Z'), p.house.demo, '1M')
+      const tail = history.slice(-4)
+      expect(tail.map((h) => h.day)).toEqual(['2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03'])
+      expect(tail[2].equityCents).toBe(tail[1].equityCents)
+      expect(tail[3].equityCents).toBe(tail[1].equityCents)
+      // Thirty days back from the 4th, up to the last closed day: every day present exactly once.
+      expect(history).toHaveLength(30)
+      expect(history[0].day).toBe('2026-11-04')
+      history.forEach((h, i) => expect(h.day).toBe(addDays('2026-11-04', i)))
+    } finally {
+      await setState(p.db, 'calendar', calendar)
+    }
+
+    // A day on which something did change is stored again.
+    await p.ex.exec(async (tx) => (await import('../server/domain/users')).depositPaper(tx, p.house.demo, 12_345, new Date()))
+    await snapshotPortfolios(p.db, '2026-12-04')
+    const changed = await p.db.query(`SELECT user_id FROM portfolio_snapshots WHERE day = '2026-12-04'`)
+    expect(changed.map((r) => r.user_id)).toEqual([p.house.demo])
+  })
+
   it('finds offerings that are due and settles them: under the minimum means a full refund', async () => {
     expect((await dueOfferings(p.db, new Date('2026-11-30T15:00:00Z'))).settle).toEqual([])
     const due = await dueOfferings(p.db, new Date('2026-12-09T00:00:00Z'))
@@ -253,12 +288,13 @@ describe('scheduler', () => {
         expect(second.scheduler.calendarDay).toBe('2027-02-01')
         const january = await second.db.query(
           `SELECT (SELECT COUNT(*) FROM revenue_reports WHERE period = '2027-01') AS reports,
-                  (SELECT COUNT(*) FROM distributions WHERE period = '2027-01') AS payouts,
-                  (SELECT COUNT(*) FROM portfolio_snapshots WHERE day = '2027-01-31') AS snapshots`,
+                  (SELECT COUNT(*) FROM distributions WHERE period = '2027-01') AS payouts`,
         )
         expect(january[0].reports).toBe(18)
         expect(january[0].payouts).toBeGreaterThanOrEqual(12)
-        expect(january[0].snapshots).toBeGreaterThan(0)
+        // The last day of January was closed too: the equity history runs right up to it.
+        const history = await loadEquityHistory(second.db, second.clock.now(), second.house.demo, '1M')
+        expect(history.at(-1)?.day).toBe('2027-01-31')
         const books = await second.scheduler.reconcileNow()
         expect(books.checks.filter((c) => !c.ok)).toEqual([])
       } finally {
@@ -328,5 +364,28 @@ describe('news', () => {
     await p.db.tx((tx) => closeMonth(tx, p.ex.ctx, '2027-01', SEED, january))
     expect(about(january)).toContain('milestone')
     expect(await stored()).toBeGreaterThan(0)
+  })
+})
+
+describe('market bots', () => {
+  it('carry on when one of the market maker’s requotes is refused', async () => {
+    // An exchange that turns down the next `refuse` commands, the way it would if the maker ran short of cash.
+    let refuse = 0
+    const flaky: Exchange = Object.create(p.ex)
+    flaky.exec = ((command: Parameters<Exchange['exec']>[0]) =>
+      refuse-- > 0 ? Promise.reject(fail.insufficientFunds()) : p.ex.exec(command)) as Exchange['exec']
+    const sim = new MarketSim(flaky, p.house, SEED)
+    await sim.start()
+    await new Promise((r) => setTimeout(r, 25)) // a little market time has to pass for the bots to act
+
+    // Four requotes are due on the first tick. The first is refused; the tick must still finish,
+    // and the refused one is not counted as done.
+    refuse = 1
+    await sim.tick()
+    expect(sim.stats.requotes).toBe(3)
+
+    await new Promise((r) => setTimeout(r, 25))
+    await sim.tick()
+    expect(sim.stats.requotes).toBe(7)
   })
 })

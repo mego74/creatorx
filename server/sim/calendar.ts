@@ -123,19 +123,31 @@ export async function openDay(tx: Tx, day: string): Promise<void> {
   )
 }
 
-/** Record end-of-day account value for every person (cash + holdings at last price + cash in escrow). */
+/**
+ * Record end-of-day account value for every person (cash + holdings at last price + cash in escrow).
+ *
+ * Only changes are stored: an account whose value is what it was at its last
+ * snapshot gets no new row, and the read side carries the last value forward.
+ * Otherwise every account ever opened would cost a row per market day forever.
+ */
 export async function snapshotPortfolios(q: Queryable, day: string): Promise<void> {
   await q.query(
     `INSERT INTO portfolio_snapshots (user_id, day, equity_cents, cash_cents)
-     SELECT u.id, $1, a.balance_cents + COALESCE(h.value, 0) + COALESCE(e.amount, 0), a.balance_cents
-     FROM users u
-     JOIN accounts a ON a.id = 'user:' || u.id || ':cash'
-     LEFT JOIN (SELECT p.user_id, SUM(p.quantity * s.last_price_cents)::bigint AS value
-                FROM positions p JOIN securities s ON s.id = p.security_id
-                WHERE s.status = 'trading' AND p.quantity > 0 GROUP BY p.user_id) h ON h.user_id = u.id
-     LEFT JOIN (SELECT user_id, SUM(amount_cents)::bigint AS amount FROM subscriptions
-                WHERE status = 'committed' GROUP BY user_id) e ON e.user_id = u.id
-     WHERE u.role <> 'bot'
+     SELECT v.user_id, $1, v.equity, v.cash
+     FROM (SELECT u.id AS user_id,
+                  a.balance_cents + COALESCE(h.value, 0) + COALESCE(e.amount, 0) AS equity,
+                  a.balance_cents AS cash
+           FROM users u
+           JOIN accounts a ON a.id = 'user:' || u.id || ':cash'
+           LEFT JOIN (SELECT p.user_id, SUM(p.quantity * s.last_price_cents)::bigint AS value
+                      FROM positions p JOIN securities s ON s.id = p.security_id
+                      WHERE s.status = 'trading' AND p.quantity > 0 GROUP BY p.user_id) h ON h.user_id = u.id
+           LEFT JOIN (SELECT user_id, SUM(amount_cents)::bigint AS amount FROM subscriptions
+                      WHERE status = 'committed' GROUP BY user_id) e ON e.user_id = u.id
+           WHERE u.role <> 'bot') v
+     LEFT JOIN LATERAL (SELECT ps.equity_cents, ps.cash_cents FROM portfolio_snapshots ps
+                        WHERE ps.user_id = v.user_id AND ps.day < $1 ORDER BY ps.day DESC LIMIT 1) last ON TRUE
+     WHERE last.equity_cents IS NULL OR last.equity_cents <> v.equity OR last.cash_cents <> v.cash
      ON CONFLICT (user_id, day) DO UPDATE SET equity_cents = EXCLUDED.equity_cents, cash_cents = EXCLUDED.cash_cents`,
     [day],
   )

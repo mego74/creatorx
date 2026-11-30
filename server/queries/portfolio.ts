@@ -86,13 +86,40 @@ export async function loadPortfolio(q: Queryable, now: Date, userId: string): Pr
   }
 }
 
+/**
+ * End-of-day account value, one point per market day.
+ *
+ * Snapshots are only stored on days the value changed, so the gaps are filled
+ * here by carrying the last known value forward, up to the last day the
+ * market calendar has closed.
+ */
 export async function loadEquityHistory(q: Queryable, now: Date, userId: string, range: string): Promise<EquityPoint[]> {
-  const days = rangeDays(range)
-  const rows = await q.query(
+  const start = addDays(dayKey(now), -rangeDays(range))
+  const rows = await q.query<{ day: string; equity_cents: number }>(
     `SELECT day, equity_cents FROM portfolio_snapshots WHERE user_id = $1 AND day >= $2 ORDER BY day`,
-    [userId, addDays(dayKey(now), -days)],
+    [userId, start],
   )
-  return rows.map((r) => ({ day: r.day, equityCents: r.equity_cents }))
+  const before = (
+    await q.query<{ equity_cents: number }>(
+      `SELECT equity_cents FROM portfolio_snapshots WHERE user_id = $1 AND day < $2 ORDER BY day DESC LIMIT 1`,
+      [userId, start],
+    )
+  )[0]
+  if (rows.length === 0 && !before) return []
+
+  const calendar = (await q.query<{ last: string | null }>(`SELECT value->>'lastDay' AS last FROM platform_state WHERE key = 'calendar'`))[0]
+  const lastStored = rows.at(-1)?.day ?? start
+  const lastClosed = calendar?.last ? addDays(calendar.last, -1) : lastStored
+  const through = lastClosed > lastStored ? lastClosed : lastStored
+
+  const stored = new Map(rows.map((r) => [r.day, r.equity_cents]))
+  const out: EquityPoint[] = []
+  let value: number | undefined = before?.equity_cents
+  for (let day = before ? start : rows[0].day; day <= through; day = addDays(day, 1)) {
+    value = stored.get(day) ?? value
+    if (value !== undefined) out.push({ day, equityCents: value })
+  }
+  return out
 }
 
 export async function loadIncome(q: Queryable, userId: string): Promise<IncomePoint[]> {

@@ -67,7 +67,7 @@ export interface PlaceOrderResult {
   replayed: boolean
 }
 
-export const ORDER_LIMITS = { maxQuantity: 1_000_000, maxPriceCents: 10_000_000 } as const
+export const ORDER_LIMITS = { maxQuantity: 1_000_000, maxPriceCents: 10_000_000, maxOpenOrders: 100 } as const
 
 const LIVE = `status IN ('open', 'partial')`
 const MATCH_BATCH = 20
@@ -143,6 +143,18 @@ export async function placeOrder(
   )
   if (!sec) throw fail.notFound('That security')
   if (sec.status !== 'trading') throw fail.conflict('NOT_TRADING', `${sec.ticker} is not open for trading.`)
+
+  // A resting order can cost as little as a cent to place, so without a ceiling one account
+  // could fill the books with them. Market orders never rest; the bots that make the market are exempt.
+  if (type === 'limit' && !(await isBot(tx, userId))) {
+    const open = await one<{ n: number }>(tx, `SELECT COUNT(*) AS n FROM orders WHERE user_id = $1 AND ${LIVE}`, [userId])
+    if (open.n >= ORDER_LIMITS.maxOpenOrders) {
+      throw fail.conflict(
+        'TOO_MANY_ORDERS',
+        `You have ${ORDER_LIMITS.maxOpenOrders} open orders, the most one account can have. Cancel some first.`,
+      )
+    }
+  }
 
   const buy = side === 'buy'
   const opposite: Side = buy ? 'sell' : 'buy'

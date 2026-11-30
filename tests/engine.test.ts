@@ -4,6 +4,7 @@ import {
   cancelLiveOrders,
   cancelOrder,
   getBook,
+  ORDER_LIMITS,
   placeOrder,
   previewOrder,
   replaceQuotes,
@@ -246,6 +247,42 @@ describe('cancelling', () => {
     expect(await db.tx((tx) => cancelLiveOrders(tx, { securityId: sec.id }, fx()))).toBe(4)
     expect(await getBook(db, sec.id)).toEqual({ bids: [], asks: [] })
     expect((await cashOf(db, seller)).held).toBe(0)
+  })
+})
+
+describe('limits', () => {
+  it('caps how many orders one account can leave resting', async () => {
+    const { seller, buyer, sec } = await market()
+    const bid = (userId: string, priceCents: number): PlaceOrderInput => ({
+      userId,
+      securityId: sec.id,
+      side: 'buy',
+      type: 'limit',
+      quantity: 1,
+      limitPriceCents: priceCents,
+    })
+    await db.tx(async (tx) => {
+      for (let i = 0; i < ORDER_LIMITS.maxOpenOrders; i++) await placeOrder(tx, ctx, bid(buyer, 100 + i), fx())
+    })
+    await expect(place(bid(buyer, 50))).rejects.toMatchObject({ code: 'TOO_MANY_ORDERS', status: 409 })
+
+    // A market order never rests, so it is still welcome.
+    await place({ userId: seller, securityId: sec.id, side: 'sell', type: 'limit', quantity: 5, limitPriceCents: 1000 })
+    expect((await place({ userId: buyer, securityId: sec.id, side: 'buy', type: 'market', quantity: 5 })).order.status).toBe('filled')
+
+    // Cancelling one makes room for one more.
+    const resting = (await db.query(`SELECT id FROM orders WHERE user_id = $1 AND status = 'open' LIMIT 1`, [buyer]))[0].id
+    await cancel(resting, buyer)
+    expect((await place(bid(buyer, 50))).order.status).toBe('open')
+    await expect(place(bid(buyer, 51))).rejects.toMatchObject({ code: 'TOO_MANY_ORDERS' })
+
+    // The bots that make the market are not capped.
+    const maker = await makeUser(db, 'Maker', 1_000_000, 'bot')
+    await db.tx(async (tx) => {
+      for (let i = 0; i <= ORDER_LIMITS.maxOpenOrders; i++) await placeOrder(tx, ctx, bid(maker, 10 + i), fx())
+    })
+    const open = await db.query(`SELECT COUNT(*) AS n FROM orders WHERE user_id = $1 AND status = 'open'`, [maker])
+    expect(open[0].n).toBe(ORDER_LIMITS.maxOpenOrders + 1)
   })
 })
 
