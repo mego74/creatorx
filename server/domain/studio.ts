@@ -1,0 +1,201 @@
+/**
+ * The supply side: a creator applies to list a slice of their future revenue.
+ *
+ * In production this is where identity checks, platform connections and
+ * bank-feed verification plug in. In the demo the creator's figures are
+ * self-reported, a plausible track record is generated around them, and the
+ * application waits in a review queue before its offering opens.
+ */
+import { hashString, Rng } from '../../shared/prng'
+import { addMonths, DAY_MS, periodKey } from '../../shared/time'
+import { CATEGORIES, type StudioApplication } from '../../shared/types'
+import { normalizeMix, seasonalFactor, SOURCES, type SourceMix } from '../../shared/valuation'
+import { monthIndex } from '../../shared/time'
+import { maybeOne, one, type Tx } from '../db'
+import { fail } from '../errors'
+import { newId } from '../ids'
+import { initialState, simulateMonth, type SimParams } from '../sim/fundamentals'
+import { type Effects, type EngineCtx, notify } from './context'
+import { recordRevenueReport } from './distributions'
+import { createListing, MIN_FILL_BPS, OFFERING_DAYS } from './offerings'
+import { refreshValuation } from './valuations'
+
+export const STUDIO_LIMITS = {
+  minMonthlyRevenueCents: 50_000,
+  maxMonthlyRevenueCents: 500_000_000,
+  minRaiseCents: 500_000,
+  maxRaiseCents: 500_000_000,
+  minShareBps: 100,
+  maxShareBps: 3000,
+  minTermMonths: 12,
+  maxTermMonths: 84,
+  maxOpenApplications: 2,
+  historyMonths: 12,
+} as const
+
+const slugify = (s: string) =>
+  s
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48) || 'creator'
+
+export async function applyToList(
+  tx: Tx,
+  ctx: EngineCtx,
+  userId: string,
+  app: StudioApplication,
+  worldSeed: number,
+  fx: Effects,
+): Promise<{ offeringId: string; ticker: string }> {
+  const L = STUDIO_LIMITS
+  const ticker = app.ticker.trim().toUpperCase()
+  if (!(CATEGORIES as readonly string[]).includes(app.category)) throw fail.invalid('Pick a category from the list.')
+  if (app.monthlyRevenueCents < L.minMonthlyRevenueCents || app.monthlyRevenueCents > L.maxMonthlyRevenueCents) {
+    throw fail.invalid('Monthly revenue must be between $500 and $5,000,000.')
+  }
+  if (app.raiseCents < L.minRaiseCents || app.raiseCents > L.maxRaiseCents) {
+    throw fail.invalid('The raise must be between $5,000 and $5,000,000.')
+  }
+  if (app.revenueShareBps < L.minShareBps || app.revenueShareBps > L.maxShareBps) {
+    throw fail.invalid('The revenue share must be between 1% and 30%.')
+  }
+  if (app.termMonths < L.minTermMonths || app.termMonths > L.maxTermMonths) {
+    throw fail.invalid('The term must be between 12 and 84 months.')
+  }
+  const eligible = SOURCES.filter((s) => app.eligibleSources.includes(s))
+  const mix = normalizeMix(Object.fromEntries(SOURCES.map((s) => [s, app.mix[s] ?? 0])) as SourceMix)
+  if (eligible.length === 0) throw fail.invalid('Share at least one source of revenue.')
+  if (eligible.reduce((a, s) => a + mix[s], 0) < 0.05) {
+    throw fail.invalid('The sources you are sharing make up almost none of your income.')
+  }
+
+  const open = await one<{ n: number }>(
+    tx,
+    `SELECT COUNT(*) AS n FROM offerings o JOIN securities s ON s.id = o.security_id
+     JOIN creators c ON c.id = s.creator_id
+     WHERE c.owner_user_id = $1 AND o.status IN ('in_review', 'upcoming', 'live')`,
+    [userId],
+  )
+  if (open.n >= L.maxOpenApplications) {
+    throw fail.conflict('TOO_MANY_APPLICATIONS', 'You already have applications in progress. Let those finish first.')
+  }
+
+  let slug = slugify(app.name)
+  if (await maybeOne(tx, 'SELECT 1 FROM creators WHERE slug = $1', [slug])) slug = `${slug}-${newId('x', 3).slice(2)}`
+
+  // The model behind this creator's future. What actually happens will differ from the pitch.
+  const now = ctx.clock.now()
+  const period = periodKey(now)
+  const rng = new Rng(`${worldSeed}:${slug}`)
+  const stated = app.growthAnnualBps / 10_000
+  const sim: SimParams = {
+    baseRevenueCents: app.monthlyRevenueCents / Math.pow(1 + Math.max(-0.5, stated), 1),
+    growthAnnual: stated,
+    growthHalfLifeMonths: 24,
+    terminalGrowth: 0.04,
+    volatility: 0.12,
+    seasonality: 0.9,
+    mix,
+    viralProb: 0.03,
+    slumpProb: 0.03,
+    subscribers: Math.max(100, Math.round(app.subscribers / Math.pow(1 + Math.max(-0.5, stated) * 0.8, 1))),
+    engagementBps: Math.round(rng.range(380, 720)),
+    uploadsPerMonth: Math.round(rng.range(4, 12)),
+    uploadJitter: rng.range(0.08, 0.3),
+  }
+
+  // A twelve-month track record that ends at the revenue the creator reported.
+  let state = initialState(sim)
+  const months = []
+  for (let i = L.historyMonths; i >= 1; i--) {
+    const p = addMonths(period, -i)
+    // The record is drawn calmer than the future will be, so the model's read of it matches what the creator was shown.
+    const m = simulateMonth({ ...sim, volatility: sim.volatility * 0.45, viralProb: 0, slumpProb: 0 }, state, p, `${worldSeed}:${slug}`, app.name)
+    state = m.state
+    months.push({ period: p, m })
+  }
+  const recent = months.slice(-3)
+  const recentAvg =
+    recent.reduce(
+      (a, { period: p, m }) =>
+        a + (m.adsCents + m.sponsorsCents + m.merchCents + m.membershipsCents) / seasonalFactor(monthIndex(p), mix),
+      0,
+    ) / recent.length
+  const lastSeason = seasonalFactor(monthIndex(addMonths(period, -1)), mix)
+  const scale = recentAvg > 0 ? app.monthlyRevenueCents / lastSeason / recentAvg : 1
+  const subsScale = state.subscribers > 0 ? app.subscribers / state.subscribers : 1
+
+  const creatorId = newId('crt')
+  await tx.query(
+    `INSERT INTO creators (id, slug, name, handle, category, tagline, bio, hue, platforms, verified, owner_user_id,
+                           sim_params, sim_state)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, FALSE, $10, $11::jsonb, $12::jsonb)`,
+    [
+      creatorId,
+      slug,
+      app.name.trim(),
+      app.handle.trim().startsWith('@') ? app.handle.trim() : `@${app.handle.trim()}`,
+      app.category,
+      app.tagline.trim(),
+      app.bio.trim(),
+      hashString(slug) % 360,
+      JSON.stringify([{ platform: 'YouTube', share: 1 }]),
+      userId,
+      // Reality is usually a little less rosy than the pitch.
+      JSON.stringify({ ...sim, growthAnnual: stated * rng.range(0.55, 1.0) }),
+      JSON.stringify({ ...state, level: state.level * scale, subscribers: Math.round(state.subscribers * subsScale) }),
+    ],
+  )
+  for (const { period: p, m } of months) {
+    await recordRevenueReport(
+      tx,
+      ctx,
+      {
+        creatorId,
+        period: p,
+        adsCents: Math.round(m.adsCents * scale),
+        sponsorsCents: Math.round(m.sponsorsCents * scale),
+        merchCents: Math.round(m.merchCents * scale),
+        membershipsCents: Math.round(m.membershipsCents * scale),
+        subscribers: Math.round(m.subscribers * subsScale),
+        views: Math.round(m.views * subsScale),
+        engagementBps: m.engagementBps,
+        uploads: m.uploads,
+      },
+      { collect: false },
+    )
+  }
+
+  // Shares are sized so the offer price lands near $10.
+  const shares = Math.max(500, Math.round(app.raiseCents / 1000 / 100) * 100)
+  const priceCents = Math.max(100, Math.round(app.raiseCents / shares))
+  const opensAt = new Date(now.getTime() + DAY_MS)
+  const { offeringId, securityId } = await createListing(tx, ctx, {
+    creatorId,
+    ticker,
+    revenueShareBps: app.revenueShareBps,
+    termMonths: app.termMonths,
+    eligibleSources: eligible,
+    shares,
+    priceCents,
+    minShares: Math.ceil((shares * MIN_FILL_BPS) / 10_000),
+    opensAt,
+    closesAt: new Date(opensAt.getTime() + OFFERING_DAYS * DAY_MS),
+    useOfFunds: app.useOfFunds.trim(),
+    status: 'in_review',
+  })
+  await refreshValuation(tx, securityId)
+
+  await notify(tx, fx, {
+    userId,
+    type: 'application',
+    title: `${ticker} application received`,
+    body: 'Your listing is in review. You will be told as soon as the offering opens.',
+    data: { ticker, offeringId },
+    simTime: now,
+  })
+  fx.marketChanged = true
+  return { offeringId, ticker }
+}
