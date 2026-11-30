@@ -1,10 +1,15 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { testConfig } from '../server/config'
 import { Effects } from '../server/domain/context'
 import { ACCT, getBalance } from '../server/domain/ledger'
 import { settleOffering } from '../server/domain/offerings'
 import { startPlatform, type Platform } from '../server/platform'
 import { closeMonth, dueOfferings, openDay, snapshotPortfolios } from '../server/sim/calendar'
+import { SimClock } from '../server/lib/clock'
+import { addDays, dayKey } from '../shared/time'
 
 /**
  * The market calendar against a freshly seeded world: what a month-end close
@@ -151,5 +156,100 @@ describe('day roll', () => {
 
     const upcoming = await dueOfferings(p.db, new Date('2027-02-01T00:00:00Z'))
     expect(upcoming.open).toHaveLength(3)
+  })
+})
+
+describe('scheduler', () => {
+  const NOW = new Date('2026-11-30T15:00:00Z')
+  const offeringStates = async (pl: Platform) =>
+    Object.fromEntries(
+      (
+        await pl.db.query(
+          `SELECT s.ticker, o.status FROM offerings o JOIN securities s ON s.id = o.security_id
+           WHERE o.status <> 'funded' ORDER BY s.ticker`,
+        )
+      ).map((r) => [r.ticker as string, r.status as string]),
+    )
+
+  it('the clock can be told to forget time the process was not running', async () => {
+    const start = new Date('2026-01-01T00:00:00Z')
+    const clock = new SimClock(start, 8)
+    clock.skip(10_000) // paused: nothing to forget
+    expect(clock.now().getTime()).toBe(start.getTime())
+    clock.resume()
+    await new Promise((r) => setTimeout(r, 40))
+    expect(clock.now().getTime() - start.getTime()).toBeGreaterThan(200_000) // 40 ms of real time is minutes of market time
+    clock.skip(10_000) // never forgets more than actually elapsed
+    expect(clock.now().getTime() - start.getTime()).toBeLessThan(120_000)
+  })
+
+  it('holds market time through a stall and never lets the clock run away from the calendar', async () => {
+    const s = await startPlatform(testConfig({ sim: { enabled: true, secondsPerDay: 8, autoPause: false, seed: SEED } }), { now: NOW, start: false })
+    try {
+      const before = await offeringStates(s)
+      expect(s.scheduler.calendarDay).toBe('2026-11-30')
+
+      // 1. The clock is suddenly 75 days ahead (whatever the cause). It is pulled back, and only a few days roll.
+      s.clock.jumpTo(new Date(NOW.getTime() + 75 * 86_400_000))
+      await s.scheduler.tick()
+      expect(s.scheduler.calendarDay).toBe('2026-12-03')
+      // The clock keeps running during the tick, so it may already be into the next day, but no further.
+      expect(dayKey(s.clock.now()) <= addDays(s.scheduler.calendarDay, 1)).toBe(true)
+      // Nothing was settled or opened as of a date the calendar never reached.
+      expect(await offeringStates(s)).toEqual(before)
+      expect((await s.db.query(`SELECT COUNT(*) AS n FROM revenue_reports WHERE period = '2026-11'`))[0].n).toBe(18)
+      expect((await s.db.query(`SELECT COUNT(*) AS n FROM revenue_reports WHERE period > '2026-11'`))[0].n).toBe(0)
+
+      // 2. The process is suspended for ten minutes of wall-clock time: 75 market days at this speed.
+      const day = s.scheduler.calendarDay
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date(Date.now() + 600_000))
+      await s.scheduler.tick()
+      vi.useRealTimers()
+      expect(s.scheduler.calendarDay <= addDays(day, 1)).toBe(true)
+      expect(await offeringStates(s)).toEqual(before)
+      const books = await s.scheduler.reconcileNow()
+      expect(books.checks.filter((c) => !c.ok)).toEqual([])
+    } finally {
+      vi.useRealTimers()
+      await s.stop()
+    }
+  })
+
+  it('resumes from the stored calendar position, so a midnight crossed just before a stop is not lost', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'creatorx-test-'))
+    const config = testConfig({ dataDir: dir, sim: { enabled: false, secondsPerDay: 8, autoPause: false, seed: SEED } })
+    try {
+      const first = await startPlatform(config, { now: NOW, start: false })
+      first.clock.jumpTo(new Date('2027-01-31T12:00:00Z'))
+      await first.scheduler.tick() // in real time an outage is caught up a month per tick
+      await first.scheduler.tick()
+      expect(first.scheduler.calendarDay).toBe('2027-01-31')
+      // The clock crosses midnight after the last tick, and the process stops before the next one.
+      first.clock.jumpTo(new Date('2027-02-01T01:00:00Z'))
+      await first.stop()
+
+      const second = await startPlatform(config, { start: false })
+      try {
+        expect(dayKey(second.clock.now())).toBe('2027-02-01')
+        expect(second.scheduler.calendarDay).toBe('2027-01-31') // not the clock's day
+        await second.scheduler.tick()
+        expect(second.scheduler.calendarDay).toBe('2027-02-01')
+        const january = await second.db.query(
+          `SELECT (SELECT COUNT(*) FROM revenue_reports WHERE period = '2027-01') AS reports,
+                  (SELECT COUNT(*) FROM distributions WHERE period = '2027-01') AS payouts,
+                  (SELECT COUNT(*) FROM portfolio_snapshots WHERE day = '2027-01-31') AS snapshots`,
+        )
+        expect(january[0].reports).toBe(18)
+        expect(january[0].payouts).toBeGreaterThanOrEqual(12)
+        expect(january[0].snapshots).toBeGreaterThan(0)
+        const books = await second.scheduler.reconcileNow()
+        expect(books.checks.filter((c) => !c.ok)).toEqual([])
+      } finally {
+        await second.stop()
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

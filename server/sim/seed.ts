@@ -392,6 +392,7 @@ export async function seedWorld(db: Db, config: Config, now: Date): Promise<Hous
     )
     await setState(tx, 'house', house)
     await setState(tx, 'clock', { simTime: now.toISOString() })
+    await setState(tx, 'calendar', { lastDay: today })
     await setState(tx, 'seeded', { seed, at: new Date().toISOString(), today })
   })
 

@@ -84,6 +84,16 @@ export class SimClock implements Clock {
     this.realAnchor = Date.now()
   }
 
+  /**
+   * Forget `realMs` of real time. Used when the process was suspended (a
+   * closed laptop lid, a frozen VM): nobody could trade during it, so market
+   * time must not have passed either.
+   */
+  skip(realMs: number): void {
+    if (this.paused || !(realMs > 0)) return
+    this.realAnchor = Math.min(Date.now(), this.realAnchor + realMs)
+  }
+
   state(): ClockState {
     return { simTime: this.now().toISOString(), secondsPerDay: this.secondsPerDay, paused: this.paused }
   }

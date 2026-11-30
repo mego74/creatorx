@@ -44,13 +44,19 @@ export async function startPlatform(config: Config, opts: { now?: Date; start?: 
     const saved = await getState<{ simTime: string }>(db, 'clock')
     simStart = saved ? new Date(saved.simTime) : new Date()
   }
+  // In real time the market clock is the wall clock: after an outage it must not resume in the past.
+  // (The scheduler then catches the calendar up day by day.)
+  if (!config.sim.enabled && !opts.now) simStart = new Date(Math.max(simStart.getTime(), Date.now()))
+  // Where the calendar got to is stored with each day roll; the clock alone cannot say whether
+  // the last midnight it crossed was actually processed.
+  const calendar = await getState<{ lastDay: string }>(db, 'calendar')
 
   const clock = new SimClock(simStart, config.sim.enabled ? config.sim.secondsPerDay : REAL_TIME)
   const bus = new Bus()
   const ex = new Exchange(db, clock, config, bus)
   const sim = config.sim.enabled ? new MarketSim(ex, house, config.sim.seed) : null
   if (sim) await sim.start()
-  const scheduler = new Scheduler(ex, clock, sim, config)
+  const scheduler = new Scheduler(ex, clock, sim, config, calendar?.lastDay)
 
   const saveClock = () =>
     setState(db, 'clock', { simTime: clock.now().toISOString() }).catch((err) =>
