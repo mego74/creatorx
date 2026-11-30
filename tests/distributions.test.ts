@@ -114,6 +114,53 @@ describe('distributions', () => {
     expect((await cashOf(db, a)).balance).toBe(0)
   })
 
+  it('pays a large holder list in bounded batches that still add up exactly', async () => {
+    const users = await Promise.all([1, 2, 3, 4, 5, 6, 7].map((i) => makeUser(db, `Batch ${i}`)))
+    const sec = await makeSecurity(db, { holders: Object.fromEntries(users.map((u, i) => [u, 100 + i * 37])) })
+    await report(sec.creatorId, '2026-10', { ads: 1_234_567 })
+    const d = await db.tx((tx) => payDistribution(tx, ctx, sec.id, '2026-10', fx(), { batch: 3 }))
+    expect(d?.poolCents).toBe(123_456)
+    // Seven holders, three per entry: three balanced journal entries instead of one.
+    const entries = await db.query(
+      `SELECT e.memo, (SELECT COUNT(*) FROM journal_lines l WHERE l.entry_seq = e.seq) AS lines
+       FROM journal_entries e WHERE e.kind = 'distribution' AND e.ref_id = $1 ORDER BY e.seq`,
+      [sec.id],
+    )
+    expect(entries.map((e) => e.lines)).toEqual([4, 4, 2])
+    expect(entries[0].memo).toMatch(/part 1 of 3/)
+    const balances = await Promise.all(users.map(async (u) => (await cashOf(db, u)).balance))
+    expect(balances.reduce((a, b) => a + b, 0)).toBe(123_456)
+  })
+
+  it('collects the revenue itself if nobody did, rather than failing the payout', async () => {
+    const a = await makeUser(db, 'A')
+    const sec = await makeSecurity(db, { holders: { [a]: 1_000 } })
+    // Recorded as track record only: nothing was moved into the creator's collection account.
+    await db.tx((tx) =>
+      recordRevenueReport(
+        tx,
+        ctx,
+        { creatorId: sec.creatorId, period: '2026-11', adsCents: 900_000, sponsorsCents: 0, merchCents: 0, membershipsCents: 0, subscribers: 1, views: 1, engagementBps: 400, uploads: 4 },
+        { collect: false },
+      ),
+    )
+    expect((await pay(sec.id, '2026-11'))?.poolCents).toBe(90_000)
+    expect((await cashOf(db, a)).balance).toBe(90_000)
+    expect((await getBalance(db, ACCT.earnings(sec.creatorId))).balanceCents).toBe(900_000 - 90_000)
+  })
+
+  it('retires a contract whose final period was somehow never processed', async () => {
+    const a = await makeUser(db, 'A', 100_000)
+    const sec = await makeSecurity(db, { holders: { [a]: 500 }, startPeriod: '2026-01', endPeriod: '2026-03' })
+    await db.tx((tx) => placeOrder(tx, ctx, { userId: a, securityId: sec.id, side: 'sell', type: 'limit', quantity: 100, limitPriceCents: 900 }, fx()))
+    await report(sec.creatorId, '2026-05', { ads: 500_000 })
+    // March was never paid; May arrives. Nothing is paid for it, but the expired contract stops trading.
+    expect(await pay(sec.id, '2026-05')).toBeNull()
+    expect((await db.query('SELECT status FROM securities WHERE id = $1', [sec.id]))[0].status).toBe('matured')
+    expect((await positionOf(db, a, sec.id)).reserved).toBe(0)
+    expect((await cashOf(db, a)).balance).toBe(100_000)
+  })
+
   it('splits any pool across any cap table without creating or losing a cent', async () => {
     await fc.assert(
       fc.asyncProperty(

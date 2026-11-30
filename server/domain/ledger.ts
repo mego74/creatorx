@@ -140,13 +140,17 @@ export async function postEntry(tx: Tx, input: EntryInput): Promise<Posted> {
     lines.map(([id, amount], i) => [entry.seq, id, amount, next[i][1]]),
   )
 
-  const params: unknown[] = []
-  const values = next.map(([id, balance]) => `($${params.push(id)}::text, $${params.push(balance)}::bigint)`)
-  await tx.query(
-    `UPDATE accounts a SET balance_cents = v.balance
-     FROM (VALUES ${values.join(', ')}) AS v(id, balance) WHERE a.id = v.id`,
-    params,
-  )
+  for (let i = 0; i < next.length; i += 5000) {
+    const params: unknown[] = []
+    const values = next
+      .slice(i, i + 5000)
+      .map(([id, balance]) => `($${params.push(id)}::text, $${params.push(balance)}::bigint)`)
+    await tx.query(
+      `UPDATE accounts a SET balance_cents = v.balance
+       FROM (VALUES ${values.join(', ')}) AS v(id, balance) WHERE a.id = v.id`,
+      params,
+    )
+  }
 
   return { ...entry, replayed: false }
 }

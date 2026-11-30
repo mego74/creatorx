@@ -10,7 +10,7 @@ import { fmtUsd, plural } from '../../shared/format'
 import { allocateProRata, investorPool } from '../../shared/money'
 import { periodLabel } from '../../shared/time'
 import type { Source } from '../../shared/valuation'
-import { insertMany, maybeOne, type Tx } from '../db'
+import { insertMany, maybeOne, type Row, type Tx } from '../db'
 import { newId } from '../ids'
 import { type Effects, type EngineCtx, notify, recordEvent } from './context'
 import { ACCT, ensureAccount, postEntry } from './ledger'
@@ -27,6 +27,27 @@ export interface RevenueReport {
   views: number
   engagementBps: number
   uploads: number
+}
+
+/** How many holders one journal entry pays. Keeps every entry and every statement a bounded size. */
+export const PAYOUT_BATCH = 500
+
+/** Move a period's revenue into the creator's collection account. Safe to repeat: it posts once. */
+async function collectRevenue(tx: Tx, ctx: EngineCtx, creatorId: string, period: string, totalCents: number): Promise<void> {
+  if (totalCents <= 0) return
+  await ensureAccount(tx, ACCT.earnings(creatorId), 'creator_earnings')
+  await postEntry(tx, {
+    kind: 'revenue',
+    memo: `${periodLabel(period)} revenue collected`,
+    refType: 'creator',
+    refId: creatorId,
+    idempotencyKey: `revenue:${creatorId}:${period}`,
+    simTime: ctx.clock.now(),
+    lines: [
+      { accountId: ACCT.creatorRevenue, amountCents: -totalCents },
+      { accountId: ACCT.earnings(creatorId), amountCents: totalCents },
+    ],
+  })
 }
 
 /**
@@ -66,21 +87,7 @@ export async function recordRevenueReport(
     ],
   )
   if (inserted.length === 0) return false
-  if (total > 0 && opts.collect !== false) {
-    await ensureAccount(tx, ACCT.earnings(r.creatorId), 'creator_earnings')
-    await postEntry(tx, {
-      kind: 'revenue',
-      memo: `${periodLabel(r.period)} revenue collected`,
-      refType: 'creator',
-      refId: r.creatorId,
-      idempotencyKey: `revenue:${r.creatorId}:${r.period}`,
-      simTime: ctx.clock.now(),
-      lines: [
-        { accountId: ACCT.creatorRevenue, amountCents: -total },
-        { accountId: ACCT.earnings(r.creatorId), amountCents: total },
-      ],
-    })
-  }
+  if (opts.collect !== false) await collectRevenue(tx, ctx, r.creatorId, r.period, total)
   return true
 }
 
@@ -95,9 +102,44 @@ export interface DistributionResult {
   matured: boolean
 }
 
+/** End a contract: clear its book, mark it matured, and tell everyone who holds it. */
+async function mature(
+  tx: Tx,
+  ctx: EngineCtx,
+  sec: Row,
+  holders: { user_id: string }[],
+  lifetimeCents: number,
+  fx: Effects,
+): Promise<void> {
+  const now = ctx.clock.now()
+  await cancelLiveOrders(tx, { securityId: sec.id }, fx)
+  await tx.query(`UPDATE securities SET status = 'matured', fair_value_cents = 0 WHERE id = $1`, [sec.id])
+  for (const h of holders) {
+    await notify(tx, fx, {
+      userId: h.user_id,
+      type: 'matured',
+      title: `${sec.ticker} has matured`,
+      body: `The contract has paid its final month. It paid ${fmtUsd(lifetimeCents, { compact: true })} to investors over its life.`,
+      data: { ticker: sec.ticker },
+      simTime: now,
+    })
+  }
+  await recordEvent(tx, fx, {
+    type: 'matured',
+    creatorId: sec.creator_id,
+    securityId: sec.id,
+    ticker: sec.ticker,
+    title: `${sec.ticker} matures`,
+    body: `${sec.creator_name}'s ${sec.term_months}-month revenue share has run its course, paying investors ${fmtUsd(lifetimeCents, { compact: true })} in total.`,
+    simTime: now,
+  })
+  fx.marketChanged = true
+  fx.books.add(sec.id)
+}
+
 /**
  * Pay one security's investors for one period. Returns null when there is
- * nothing to do (not trading, outside the contract's term, or already paid).
+ * nothing to pay (not trading, outside the contract's term, or already paid).
  */
 export async function payDistribution(
   tx: Tx,
@@ -105,7 +147,9 @@ export async function payDistribution(
   securityId: string,
   period: string,
   fx: Effects,
+  opts: { batch?: number } = {},
 ): Promise<DistributionResult | null> {
+  const batch = Math.max(1, opts.batch ?? PAYOUT_BATCH)
   const sec = await maybeOne(
     tx,
     `SELECT s.*, c.name AS creator_name FROM securities s JOIN creators c ON c.id = s.creator_id
@@ -113,7 +157,17 @@ export async function payDistribution(
     [securityId],
   )
   if (!sec || sec.status !== 'trading') return null
-  if (period < sec.start_period || period > sec.end_period) return null
+  if (period < sec.start_period) return null
+  if (period > sec.end_period) {
+    // The final period should always have been processed. If it somehow was not,
+    // an expired contract must still stop trading rather than linger forever.
+    const left = await tx.query<{ user_id: string }>(
+      'SELECT user_id FROM positions WHERE security_id = $1 AND quantity > 0',
+      [sec.id],
+    )
+    await mature(tx, ctx, sec, left, sec.total_distributed_cents, fx)
+    return null
+  }
   if (await maybeOne(tx, 'SELECT 1 FROM distributions WHERE security_id = $1 AND period = $2', [sec.id, period])) return null
 
   const report = await maybeOne(tx, 'SELECT * FROM revenue_reports WHERE creator_id = $1 AND period = $2', [
@@ -141,19 +195,27 @@ export async function payDistribution(
 
   let entrySeq: number | null = null
   if (pool > 0) {
-    const entry = await postEntry(tx, {
-      kind: 'distribution',
-      memo: `${sec.ticker} ${label} revenue share`,
-      refType: 'security',
-      refId: sec.id,
-      idempotencyKey: `distribution:${sec.id}:${period}`,
-      simTime: now,
-      lines: [
-        { accountId: ACCT.earnings(sec.creator_id), amountCents: -pool },
-        ...paid.map((h) => ({ accountId: ACCT.cash(h.user_id), amountCents: h.amount })),
-      ],
-    })
-    entrySeq = entry.seq
+    // Payouts are drawn from revenue collected for this period. It normally already has been;
+    // making sure here means a payout can never be blocked by a collection that did not happen.
+    await collectRevenue(tx, ctx, sec.creator_id, period, report.total_cents)
+    const parts = Math.ceil(paid.length / batch)
+    for (let part = 0; part < parts; part++) {
+      const slice = paid.slice(part * batch, (part + 1) * batch)
+      const amount = slice.reduce((a, h) => a + h.amount, 0)
+      const entry = await postEntry(tx, {
+        kind: 'distribution',
+        memo: `${sec.ticker} ${label} revenue share` + (parts > 1 ? ` (part ${part + 1} of ${parts})` : ''),
+        refType: 'security',
+        refId: sec.id,
+        idempotencyKey: `distribution:${sec.id}:${period}:${part}`,
+        simTime: now,
+        lines: [
+          { accountId: ACCT.earnings(sec.creator_id), amountCents: -amount },
+          ...slice.map((h) => ({ accountId: ACCT.cash(h.user_id), amountCents: h.amount })),
+        ],
+      })
+      entrySeq ??= entry.seq
+    }
   }
 
   const id = newId('dst')
@@ -170,14 +232,18 @@ export async function payDistribution(
       ['distribution_id', 'user_id', 'shares', 'amount_cents'],
       paid.map((h) => [id, h.user_id, h.quantity, h.amount]),
     )
-    const params: unknown[] = [sec.id]
-    const values = paid.map((h) => `($${params.push(h.user_id)}::text, $${params.push(h.amount)}::bigint)`)
-    await tx.query(
-      `UPDATE positions p SET income_cents = p.income_cents + v.amount, updated_at = now()
-       FROM (VALUES ${values.join(', ')}) AS v(user_id, amount)
-       WHERE p.security_id = $1 AND p.user_id = v.user_id`,
-      params,
-    )
+    for (let i = 0; i < paid.length; i += 5000) {
+      const params: unknown[] = [sec.id]
+      const values = paid
+        .slice(i, i + 5000)
+        .map((h) => `($${params.push(h.user_id)}::text, $${params.push(h.amount)}::bigint)`)
+      await tx.query(
+        `UPDATE positions p SET income_cents = p.income_cents + v.amount, updated_at = now()
+         FROM (VALUES ${values.join(', ')}) AS v(user_id, amount)
+         WHERE p.security_id = $1 AND p.user_id = v.user_id`,
+        params,
+      )
+    }
   }
 
   const matured = period === sec.end_period
@@ -209,31 +275,7 @@ export async function payDistribution(
     simTime: now,
   })
 
-  if (matured) {
-    await cancelLiveOrders(tx, { securityId: sec.id }, fx)
-    await tx.query(`UPDATE securities SET status = 'matured', fair_value_cents = 0 WHERE id = $1`, [sec.id])
-    const lifetime = sec.total_distributed_cents + pool
-    for (const h of holders) {
-      await notify(tx, fx, {
-        userId: h.user_id,
-        type: 'matured',
-        title: `${sec.ticker} has matured`,
-        body: `The contract has paid its final month. It paid ${fmtUsd(lifetime, { compact: true })} to investors over its life.`,
-        data: { ticker: sec.ticker },
-        simTime: now,
-      })
-    }
-    await recordEvent(tx, fx, {
-      type: 'matured',
-      creatorId: sec.creator_id,
-      securityId: sec.id,
-      ticker: sec.ticker,
-      title: `${sec.ticker} matures`,
-      body: `${sec.creator_name}'s ${sec.term_months}-month revenue share has run its course, paying investors ${fmtUsd(lifetime, { compact: true })} in total.`,
-      simTime: now,
-    })
-    fx.marketChanged = true
-  }
+  if (matured) await mature(tx, ctx, sec, holders, sec.total_distributed_cents + pool, fx)
 
   fx.books.add(sec.id)
   return {
