@@ -265,6 +265,35 @@ describe('scheduler', () => {
     }
   })
 
+  it('after a crash, resumes the clock from the last thing that happened rather than the last save', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'creatorx-test-'))
+    const config = testConfig({ dataDir: dir, sim: { enabled: true, secondsPerDay: 8, autoPause: false, seed: SEED } })
+    try {
+      const first = await startPlatform(config, { now: NOW, start: false })
+      // Six market hours on, money moves. Then the process dies: no clean stop, so the clock is never saved.
+      const later = new Date(NOW.getTime() + 6 * 3_600_000)
+      first.clock.jumpTo(later)
+      const { depositPaper } = await import('../server/domain/users')
+      await first.ex.exec((tx) => depositPaper(tx, first.house.demo, 5_000, first.clock.now()))
+      const stamped = (await first.db.query(`SELECT sim_time FROM journal_entries ORDER BY seq DESC LIMIT 1`))[0].sim_time as Date
+      expect(stamped.getTime()).toBeGreaterThanOrEqual(later.getTime())
+      first.scheduler.stop()
+      first.bus.close()
+      await first.db.close()
+
+      const second = await startPlatform(config, { start: false })
+      try {
+        // Not 15:00, where the clock was last saved: no new entry may be stamped earlier than an existing one.
+        expect(second.clock.now().getTime()).toBeGreaterThanOrEqual(stamped.getTime())
+        expect(second.scheduler.calendarDay).toBe('2026-11-30')
+      } finally {
+        await second.stop()
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('resumes from the stored calendar position, so a midnight crossed just before a stop is not lost', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'creatorx-test-'))
     const config = testConfig({ dataDir: dir, sim: { enabled: false, secondsPerDay: 8, autoPause: false, seed: SEED } })

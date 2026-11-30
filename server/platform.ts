@@ -46,6 +46,20 @@ export async function startPlatform(config: Config, opts: { now?: Date; start?: 
   } else {
     const saved = await getState<{ simTime: string }>(db, 'clock')
     simStart = saved ? new Date(saved.simTime) : new Date()
+    // The clock is saved at every day roll and on a clean stop. After a crash that can be a
+    // little behind the last thing that happened, and time must not start again before it.
+    const latest = (
+      await db.query<{ t: Date | null }>(
+        `SELECT MAX(sim_time) AS t FROM (SELECT sim_time FROM journal_entries ORDER BY seq DESC LIMIT 200) recent`,
+      )
+    )[0]?.t
+    if (latest && latest > simStart) {
+      log.warn('the saved market clock was behind the ledger; resuming from the last entry', {
+        saved: simStart.toISOString(),
+        resumed: latest.toISOString(),
+      })
+      simStart = latest
+    }
   }
   // In real time the market clock is the wall clock: after an outage it must not resume in the past.
   // (The scheduler then catches the calendar up day by day.)
