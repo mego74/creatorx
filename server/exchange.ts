@@ -6,6 +6,14 @@ import type { Clock } from './lib/clock'
 import { Mutex } from './lib/mutex'
 
 /**
+ * Every command takes this database lock for the length of its transaction.
+ * Inside one process the sequencer below already runs commands one at a time;
+ * the lock makes the same promise hold if a second process is ever pointed at
+ * the same database, instead of relying on nobody doing that.
+ */
+const COMMAND_LOCK = 7_214_001
+
+/**
  * The single doorway for anything that changes money, shares or orders.
  *
  * Every command runs (1) one at a time, in arrival order, (2) inside one
@@ -35,7 +43,10 @@ export class Exchange {
   exec<T>(command: (tx: Tx, fx: Effects) => Promise<T>): Promise<T> {
     return this.sequencer.run(async () => {
       const fx = new Effects()
-      const result = await this.db.tx((tx) => command(tx, fx))
+      const result = await this.db.tx(async (tx) => {
+        await tx.query('SELECT pg_advisory_xact_lock($1::bigint)', [COMMAND_LOCK])
+        return command(tx, fx)
+      })
       this.commands++
       this.bus.publish(fx)
       return result

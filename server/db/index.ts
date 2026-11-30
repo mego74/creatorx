@@ -6,7 +6,7 @@
  *
  * The SQL in this codebase is plain Postgres and runs unchanged on both.
  */
-import { mkdirSync } from 'node:fs'
+import { closeSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { Config } from '../config'
 
@@ -64,22 +64,103 @@ export async function insertMany(
 
 // ------------------------------------------------------------- embedded ----
 
+const lockedDirs = new Set<string>()
+
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+/**
+ * The embedded database must only ever be open in one process: a second one
+ * writing the same files would corrupt it. A lock file holding our pid guards
+ * the directory; one left behind by a process that is gone is taken over.
+ */
+export function lockDataDir(dataDir: string): () => void {
+  const dir = resolve(dataDir)
+  const file = resolve(dir, 'creatorx.lock')
+  const busy = (who: string) =>
+    new Error(
+      `${who} is already using the database in ${dir}. Stop it first, or point DATA_DIR at another folder. ` +
+        `(If nothing else is running, delete ${file}.)`,
+    )
+  if (lockedDirs.has(dir)) throw busy('This process')
+  mkdirSync(dir, { recursive: true })
+  const create = (): boolean => {
+    try {
+      const fd = openSync(file, 'wx')
+      writeFileSync(fd, String(process.pid))
+      closeSync(fd)
+      return true
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
+      return false
+    }
+  }
+  if (!create()) {
+    let owner = 0
+    try {
+      owner = Number(readFileSync(file, 'utf8').trim())
+    } catch {
+      owner = 0
+    }
+    const live = Number.isInteger(owner) && owner > 0 && owner !== process.pid && processAlive(owner)
+    if (live) throw busy(`Another CreatorX process (pid ${owner})`)
+    try {
+      unlinkSync(file)
+    } catch {
+      /* someone else removed it first */
+    }
+    if (!create()) throw busy('Another CreatorX process')
+  }
+  lockedDirs.add(dir)
+  let released = false
+  const release = () => {
+    if (released) return
+    released = true
+    process.removeListener('exit', release)
+    lockedDirs.delete(dir)
+    try {
+      unlinkSync(file)
+    } catch {
+      /* already gone */
+    }
+  }
+  // A normal exit cleans up after itself; after a crash the stale-owner check above takes over.
+  process.once('exit', release)
+  return release
+}
+
 async function openEmbedded(dataDir: string): Promise<Db> {
   const { PGlite } = await import('@electric-sql/pglite')
   const options = {
-    // Favour speed over fsync-on-every-commit: this driver is for local use.
+    // Do not wait on the engine's file-sync hook after every statement. Under Node that hook does
+    // nothing either way: files are written through the operating system and never forced to disk,
+    // so this database survives a crash of the process but not necessarily a power cut. It is the
+    // development and demo driver; anything that matters should set DATABASE_URL.
     relaxedDurability: true,
     postgresqlconf: ['shared_buffers = 24MB', 'wal_buffers = 1MB', 'min_wal_size = 32MB', 'max_wal_size = 48MB'],
   }
   let pg: InstanceType<typeof PGlite>
-  if (dataDir === ':memory:') {
-    pg = new PGlite(options)
-  } else {
-    const dir = resolve(dataDir, 'pg')
-    mkdirSync(dir, { recursive: true })
-    pg = new PGlite(dir, options)
+  let unlock = () => {}
+  try {
+    if (dataDir === ':memory:') {
+      pg = new PGlite(options)
+    } else {
+      unlock = lockDataDir(dataDir)
+      const dir = resolve(dataDir, 'pg')
+      mkdirSync(dir, { recursive: true })
+      pg = new PGlite(dir, options)
+    }
+    await pg.waitReady
+  } catch (err) {
+    unlock()
+    throw err
   }
-  await pg.waitReady
 
   const wrap = (h: { query: Function; exec: Function }): Queryable => ({
     async query<T = Row>(sql: string, params?: unknown[]): Promise<T[]> {
@@ -94,7 +175,13 @@ async function openEmbedded(dataDir: string): Promise<Db> {
     kind: 'embedded',
     ...wrap(pg),
     tx: <T>(fn: (tx: Tx) => Promise<T>) => pg.transaction((t) => fn({ isTx: true, ...wrap(t) })) as Promise<T>,
-    close: () => pg.close(),
+    async close() {
+      try {
+        await pg.close()
+      } finally {
+        unlock()
+      }
+    },
   }
 }
 
@@ -106,6 +193,12 @@ const isConnectionError = (err: unknown): boolean => {
   const e = err as { code?: string; message?: string }
   return CONNECTION_ERRORS.has(e?.code ?? '') || /Connection terminated|connection.*closed/i.test(e?.message ?? '')
 }
+
+/**
+ * A plain read that failed because its connection died is safe to send again on a fresh one.
+ * Nothing else is: a write may already have been applied before the connection dropped.
+ */
+export const safeToRetry = (sql: string, err: unknown): boolean => /^\s*select\b/i.test(sql) && isConnectionError(err)
 
 async function openPostgres(url: string, poolMax: number): Promise<Db> {
   const { default: pg } = await import('pg')
@@ -123,10 +216,9 @@ async function openPostgres(url: string, poolMax: number): Promise<Db> {
       try {
         return await h.query(sql, params)
       } catch (err) {
-        // Outside a transaction a statement that never reached the server is safe to send again on a
-        // fresh connection. Inside one it is not: the whole command fails and its idempotency key
-        // makes the caller's retry safe.
-        if (!retryOnce || !isConnectionError(err)) throw err
+        // Inside a transaction nothing is retried: the whole command fails, and its idempotency
+        // key makes the caller's own retry safe.
+        if (!retryOnce || !safeToRetry(sql, err)) throw err
         return h.query(sql, params)
       }
     }

@@ -19,7 +19,7 @@ import { reconcileAndRecord, type ReconcileResult } from '../domain/reconcile'
 import type { Exchange } from '../exchange'
 import type { SimClock } from '../lib/clock'
 import { log } from '../logger'
-import { closeMonth, dueOfferings, type MonthClose, openDay, setState, snapshotPortfolios } from './calendar'
+import { closeMonth, dueOfferings, getState, type MonthClose, openDay, setState, snapshotPortfolios } from './calendar'
 import type { MarketSim } from './market'
 
 const TICK_MS = 1000
@@ -57,6 +57,11 @@ export class Scheduler {
   /** The last market day that has been fully processed. */
   get calendarDay(): string {
     return this.lastDay
+  }
+
+  /** How many days this scheduler has rolled itself since it started. */
+  get daysRolled(): number {
+    return this.days
   }
 
   start(): void {
@@ -140,7 +145,15 @@ export class Scheduler {
     const ctx: EngineCtx = { config: this.config, clock: { now: () => asOf } }
 
     let closed: MonthClose | null = null
+    let ahead: string | null = null
     await this.ex.exec(async (tx, fx) => {
+      // Should a second instance ever share this database, only one of them rolls each day.
+      // The check is safe because every command holds the database's command lock.
+      const stored = await getState<{ lastDay: string }>(tx, 'calendar')
+      if (stored && stored.lastDay >= day) {
+        ahead = stored.lastDay
+        return
+      }
       await snapshotPortfolios(tx, prev)
       if (newMonth) closed = await closeMonth(tx, ctx, periodOfDay(prev), this.config.sim.seed, fx)
       await openDay(tx, day)
@@ -166,6 +179,11 @@ export class Scheduler {
       await setState(tx, 'clock', { simTime: this.clock.now().toISOString() })
     })
 
+    const adopted = ahead as string | null
+    if (adopted) {
+      this.lastDay = adopted
+      return
+    }
     this.lastDay = day
     this.days++
     const month = closed as MonthClose | null

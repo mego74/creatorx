@@ -63,7 +63,7 @@ Because the contract ends, a share **amortises**: its price drifts toward zero a
 - **Integers only.** Every amount is whole cents, every rate whole basis points; intermediate products use `BigInt`. Floats appear only in estimates (the valuation model), never in a balance.
 - **Double entry.** Money moves only by posting a journal entry whose lines sum to zero. Money enters from `world:*` accounts that run negative, so the sum of all balances is always exactly zero.
 - **The database refuses bad books.** A deferred constraint trigger rejects any entry that does not balance; triggers make the journal append-only; `CHECK` constraints make overdrafts, over-reserved cash and oversold positions impossible even if application code were wrong.
-- **One writer.** Every state-changing command goes through `Exchange.exec`: serialised, one transaction, all-or-nothing. Clients are told about a change only after it commits.
+- **One writer.** Every state-changing command goes through `Exchange.exec`: serialised, one transaction, all-or-nothing. Each command also takes a database-wide lock, so this does not depend on there being only one server process. Clients are told about a change only after it commits.
 - **Reservations, not hope.** A buy order holds cash for its worst case; a sell order reserves its shares. A fill releases exactly what it spends. The taker fee is charged on the running order total so per-fill rounding cannot compound.
 - **Retries are safe.** Orders, subscriptions and deposits carry an idempotency key; sending one twice does it once.
 - **Trust, then verify.** A reconciler re-derives every balance from the journal and checks twelve invariants (ledger nets to zero, holds match open orders, shares are conserved, escrow matches subscriptions, payouts equal their pool, fills match the tape, …). It runs on a schedule, on demand from the ops console, and after every test — including a property test that throws random order flow at the engine.
@@ -91,7 +91,7 @@ Copy `.env.example` to `.env`. The ones that matter:
 
 | Variable | Default | |
 |---|---|---|
-| `DATABASE_URL` | *(empty)* | Empty runs the embedded Postgres in `DATA_DIR`. A `postgres://` URL uses that server (`PG_POOL_MAX` sets the pool size, default 10). |
+| `DATABASE_URL` | *(empty)* | Empty runs the embedded Postgres in `DATA_DIR`, which one process at a time may open (a second is refused with a message saying who holds it). A `postgres://` URL uses that server (`PG_POOL_MAX` sets the pool size, default 10). |
 | `DEMO_MODE` | on locally, **off in production** | One-click guest, demo and ops sign-ins, and automatic review of creator applications. |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | *(unset)* | Ensures an operations login at boot. Needed when demo mode is off. |
 | `SIM_SECONDS_PER_DAY` | `8` | Real seconds per market day. |
@@ -107,7 +107,9 @@ What has and has not been exercised here:
 - **The Postgres-server driver is tested, with a caveat.** `tests/postgres-driver.test.ts` runs an offering, trading, a cancel and a payout through `node-postgres` over the real wire protocol, against the embedded engine with a pool of one connection. It has not been run against a standalone Postgres server or under concurrent connections; do that before relying on it.
 - **The Docker image has not been built.**
 
-Running more than one server instance needs work first: command sequencing and rate limits are per process.
+- **The embedded database is for development and demos.** It survives a crash of the process, but it never forces writes to disk, so a power cut can lose recent commits. The server says so at boot if it is started in production without `DATABASE_URL`.
+
+Run one server instance. If a second is ever pointed at the same Postgres database the books stay correct, because every command takes a database lock and each market day is rolled only once. The market clock, the bots and the rate limits are still per process, so the simulated market would run double.
 
 ## What it would take to go live
 

@@ -3,13 +3,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { testConfig } from '../server/config'
+import { openDb } from '../server/db'
 import { Effects } from '../server/domain/context'
 import { ACCT, getBalance } from '../server/domain/ledger'
 import { settleOffering } from '../server/domain/offerings'
 import { startPlatform, type Platform } from '../server/platform'
+import { Scheduler } from '../server/sim/scheduler'
 import { closeMonth, dueOfferings, openDay, snapshotPortfolios } from '../server/sim/calendar'
 import { SimClock } from '../server/lib/clock'
-import { addDays, dayKey } from '../shared/time'
+import { addDays, dayKey, dayStart } from '../shared/time'
 
 /**
  * The market calendar against a freshly seeded world: what a month-end close
@@ -208,6 +210,16 @@ describe('scheduler', () => {
       vi.useRealTimers()
       expect(s.scheduler.calendarDay <= addDays(day, 1)).toBe(true)
       expect(await offeringStates(s)).toEqual(before)
+
+      // 3. A second scheduler on the same database (another instance) is a day behind.
+      //    It finds that day already rolled and adopts it instead of rolling it again.
+      const rolled = s.scheduler.calendarDay
+      s.clock.jumpTo(new Date(dayStart(rolled).getTime() + 60_000))
+      const twin = new Scheduler(s.ex, s.clock, null, s.config, addDays(rolled, -1))
+      await twin.tick()
+      expect(twin.calendarDay).toBe(rolled)
+      expect(twin.daysRolled).toBe(0)
+
       const books = await s.scheduler.reconcileNow()
       expect(books.checks.filter((c) => !c.ok)).toEqual([])
     } finally {
@@ -221,6 +233,8 @@ describe('scheduler', () => {
     const config = testConfig({ dataDir: dir, sim: { enabled: false, secondsPerDay: 8, autoPause: false, seed: SEED } })
     try {
       const first = await startPlatform(config, { now: NOW, start: false })
+      // While it is running, nothing else may open the same data directory.
+      await expect(openDb({ dataDir: dir })).rejects.toThrow(/already using the database/)
       first.clock.jumpTo(new Date('2027-01-31T12:00:00Z'))
       await first.scheduler.tick() // in real time an outage is caught up a month per tick
       await first.scheduler.tick()

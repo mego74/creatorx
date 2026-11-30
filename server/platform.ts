@@ -31,6 +31,9 @@ export interface Platform {
 
 export async function startPlatform(config: Config, opts: { now?: Date; start?: boolean } = {}): Promise<Platform> {
   const db = await openDb(config)
+  if (config.env === 'production' && db.kind === 'embedded') {
+    log.warn('running on the embedded database: fine for a demo, but it is not safe against power loss. Set DATABASE_URL for anything that matters.')
+  }
   const applied = await migrate(db)
   if (applied.length > 0) log.info('database migrated', { applied })
 
