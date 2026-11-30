@@ -10,6 +10,14 @@ export class DomainError extends Error {
   }
 }
 
+/** A reason the server cannot start that whoever is running it can fix. Reported as a sentence, not a stack trace. */
+export class StartupError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'StartupError'
+  }
+}
+
 export const fail = {
   invalid: (message: string) => new DomainError('INVALID_REQUEST', message, 400),
   unauthenticated: () => new DomainError('UNAUTHENTICATED', 'Sign in to continue.', 401),

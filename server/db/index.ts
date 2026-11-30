@@ -9,6 +9,7 @@
 import { closeSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { Config } from '../config'
+import { StartupError } from '../errors'
 
 export type Row = Record<string, any>
 
@@ -84,7 +85,7 @@ export function lockDataDir(dataDir: string): () => void {
   const dir = resolve(dataDir)
   const file = resolve(dir, 'creatorx.lock')
   const busy = (who: string) =>
-    new Error(
+    new StartupError(
       `${who} is already using the database in ${dir}. Stop it first, or point DATA_DIR at another folder. ` +
         `(If nothing else is running, delete ${file}.)`,
     )
@@ -109,7 +110,7 @@ export function lockDataDir(dataDir: string): () => void {
       owner = 0
     }
     const live = Number.isInteger(owner) && owner > 0 && owner !== process.pid && processAlive(owner)
-    if (live) throw busy(`Another CreatorX process (pid ${owner})`)
+    if (live) throw busy(`Another process (pid ${owner}), most likely another copy of CreatorX,`)
     try {
       unlinkSync(file)
     } catch {

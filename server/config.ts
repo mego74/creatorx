@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
 import { z } from 'zod'
+import { StartupError } from './errors'
 
 const flag = (def: boolean) =>
   z
@@ -73,7 +74,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
   const parsed = schema.safeParse(cleaned)
   if (!parsed.success) {
     const problems = parsed.error.issues.map((i) => `  ${i.path.join('.')}: ${i.message}`).join('\n')
-    throw new Error(`Invalid configuration:\n${problems}`)
+    throw new StartupError(`Invalid configuration:\n${problems}`)
   }
   const e = parsed.data
   return {

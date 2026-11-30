@@ -1,14 +1,28 @@
 import { serve } from '@hono/node-server'
 import { loadConfig } from './config'
+import { StartupError } from './errors'
 import { createApp } from './http/app'
 import { ensureAdmin, pruneSessions } from './http/auth'
 import { configureLogger, log } from './logger'
 import { startPlatform } from './platform'
 
-const config = loadConfig()
+/** Something the person running this can fix (bad settings, the data folder already in use) is said plainly. */
+function refuseToStart(err: unknown): never {
+  if (err instanceof StartupError) console.error(`\nCreatorX did not start.\n${err.message}\n`)
+  else console.error(err)
+  process.exit(1)
+}
+
+const config = (() => {
+  try {
+    return loadConfig()
+  } catch (err) {
+    return refuseToStart(err)
+  }
+})()
 configureLogger(config.logLevel, config.env === 'production')
 
-const platform = await startPlatform(config)
+const platform = await startPlatform(config).catch(refuseToStart)
 const { app, close } = createApp(platform)
 await pruneSessions(platform.db)
 
