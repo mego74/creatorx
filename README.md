@@ -6,6 +6,8 @@ This repository is the whole product running on **paper money**: a double-entry 
 
 > Nothing here is an offer of securities and no real money moves. See [What it would take to go live](#what-it-would-take-to-go-live).
 
+A six-page overview of the product and its architecture: [docs/CreatorX-Product-and-Architecture.pdf](docs/CreatorX-Product-and-Architecture.pdf).
+
 ## Run it
 
 Needs Node 22.22 or newer. No database to install.

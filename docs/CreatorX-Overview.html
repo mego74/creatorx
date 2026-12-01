@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>CreatorX: product and architecture overview</title>
+<style>
+  @font-face { font-family: 'Fraunces'; src: url('../node_modules/@fontsource-variable/fraunces/files/fraunces-latin-full-normal.woff2') format('woff2'); font-weight: 100 900; font-style: normal; }
+  @font-face { font-family: 'Fraunces'; src: url('../node_modules/@fontsource-variable/fraunces/files/fraunces-latin-full-italic.woff2') format('woff2'); font-weight: 100 900; font-style: italic; }
+  @font-face { font-family: 'Geist'; src: url('../node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2') format('woff2'); font-weight: 100 900; }
+  @font-face { font-family: 'Geist Mono'; src: url('../node_modules/@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2') format('woff2'); font-weight: 100 900; }
+
+  :root { --paper: #f4efe3; --paper-2: #ebe4d3; --card: #faf6ec; --ink: #17140f; --ink-2: #4b463c; --ink-3: #857e6d; --rule: rgb(23 20 15 / .16); --rule-2: rgb(23 20 15 / .36); --accent: #2438d6; --mark: #ffe14d; --up: #0a7a4f; --down: #c63a26; }
+  @page { size: 8.5in 11in; margin: 0; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { font-family: 'Geist', system-ui, sans-serif; color: var(--ink); font-size: 10.4pt; line-height: 1.45; background: var(--paper); }
+  .page { width: 8.5in; height: 11in; padding: .55in .62in .5in; background: var(--paper); position: relative; overflow: hidden; page-break-after: always; display: flex; flex-direction: column; }
+  .page:last-child { page-break-after: auto; }
+
+  .folio { display: flex; justify-content: space-between; align-items: baseline; font-family: 'Geist Mono', monospace; font-size: 6.6pt; letter-spacing: .14em; text-transform: uppercase; color: var(--ink-3); border-bottom: 1.5px solid var(--ink); padding-bottom: 5px; margin-bottom: 15px; }
+  .folio b { color: var(--ink); font-weight: 600; }
+  .foot { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--rule-2); display: flex; justify-content: space-between; font-family: 'Geist Mono', monospace; font-size: 6.4pt; letter-spacing: .12em; text-transform: uppercase; color: var(--ink-3); }
+
+  h1 { font-family: 'Fraunces', serif; font-weight: 500; font-size: 46pt; line-height: .96; letter-spacing: -.02em; font-variation-settings: 'opsz' 144; }
+  h1 i { color: var(--accent); font-weight: 400; }
+  h2 { font-family: 'Fraunces', serif; font-weight: 500; font-size: 20pt; line-height: 1.05; letter-spacing: -.01em; margin-bottom: 3px; }
+  h3 { font-family: 'Geist Mono', monospace; font-weight: 600; font-size: 6.8pt; letter-spacing: .15em; text-transform: uppercase; color: var(--ink-2); border-bottom: 1.5px solid var(--ink); padding-bottom: 4px; margin: 18px 0 8px; }
+  h3:first-child { margin-top: 0; }
+  .lede { font-family: 'Fraunces', serif; font-size: 13.5pt; line-height: 1.28; color: var(--ink-2); }
+  .sub { font-family: 'Fraunces', serif; font-style: italic; font-size: 10.5pt; color: var(--ink-2); margin-bottom: 10px; }
+  .mono, td.n, .num { font-family: 'Geist Mono', monospace; font-feature-settings: 'tnum'; }
+  b, strong { font-weight: 600; }
+  mark { background: var(--mark); padding: 0 3px; color: var(--ink); }
+  code { font-family: 'Geist Mono', monospace; font-size: .9em; background: var(--paper-2); padding: 0 3px; border-radius: 2px; }
+
+  ul { list-style: none; }
+  li { position: relative; padding-left: 11px; margin: 4px 0; }
+  li::before { content: ''; position: absolute; left: 0; top: .62em; width: 5px; height: 1.5px; background: var(--ink); }
+
+  .cols { display: grid; gap: 22px; }
+  .c2 { grid-template-columns: 1fr 1fr; } .c3 { grid-template-columns: 1fr 1fr 1fr; } .c21 { grid-template-columns: 1.55fr 1fr; } .c12 { grid-template-columns: 1fr 1.55fr; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 9.2pt; }
+  th { text-align: left; font-family: 'Geist Mono', monospace; font-size: 6.3pt; letter-spacing: .13em; text-transform: uppercase; color: var(--ink-3); font-weight: 500; padding: 0 8px 4px 0; border-bottom: 1px solid var(--rule-2); }
+  td { padding: 5.5px 8px 5.5px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  td:first-child { font-weight: 600; white-space: nowrap; }
+  td.n { white-space: nowrap; }
+  tr:last-child td { border-bottom: 0; }
+
+  .facts { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1.5px solid var(--ink); border-bottom: 1px solid var(--rule-2); margin: 16px 0 14px; }
+  .fact { padding: 9px 10px 9px 0; border-right: 1px solid var(--rule); }
+  .fact:last-child { border-right: 0; } .fact + .fact { padding-left: 10px; }
+  .fact .k { font-family: 'Geist Mono', monospace; font-size: 6.2pt; letter-spacing: .14em; text-transform: uppercase; color: var(--ink-3); }
+  .fact .v { font-family: 'Fraunces', serif; font-size: 17pt; line-height: 1.1; margin-top: 2px; }
+  .fact .s { font-size: 7.6pt; color: var(--ink-2); margin-top: 1px; }
+
+  .stamp { position: absolute; top: 1.12in; right: .66in; font-family: 'Geist Mono', monospace; font-weight: 700; font-size: 7pt; letter-spacing: .16em; text-transform: uppercase; color: var(--down); border: 1.6px solid var(--down); padding: 4px 8px; transform: rotate(4deg); border-radius: 2px; }
+  .shot { border: 1.5px solid var(--ink); box-shadow: 5px 5px 0 var(--ink); background: var(--card); overflow: hidden; }
+  .shot img { display: block; width: 100%; }
+  .cap { font-family: 'Geist Mono', monospace; font-size: 6.2pt; letter-spacing: .12em; text-transform: uppercase; color: var(--ink-3); margin-top: 9px; }
+
+  .flow { display: grid; grid-template-columns: repeat(6, 1fr); gap: 0; margin: 4px 0 2px; }
+  .step { border: 1.5px solid var(--ink); border-right-width: 0; background: var(--card); padding: 7px 8px 8px; position: relative; min-height: 78px; }
+  .step:last-child { border-right-width: 1.5px; }
+  .step .i { font-family: 'Geist Mono', monospace; font-size: 6.2pt; letter-spacing: .14em; color: var(--ink-3); }
+  .step .t { font-family: 'Fraunces', serif; font-size: 11.5pt; line-height: 1.1; margin: 2px 0 3px; }
+  .step .d { font-size: 7.8pt; line-height: 1.3; color: var(--ink-2); }
+  .step.hot { background: var(--mark); }
+
+  .box { border: 1.5px solid var(--ink); background: var(--card); padding: 8px 10px; }
+  .box.ink { background: var(--ink); color: var(--paper); }
+  .box.ink .k, .box.ink .d { color: rgb(244 239 227 / .72); }
+  .box .k { font-family: 'Geist Mono', monospace; font-size: 6.2pt; letter-spacing: .14em; text-transform: uppercase; color: var(--ink-3); }
+  .box .t { font-family: 'Fraunces', serif; font-size: 12pt; line-height: 1.1; margin: 1px 0 2px; }
+  .box .d { font-size: 8pt; line-height: 1.3; color: var(--ink-2); }
+  .arrow { text-align: center; font-family: 'Geist Mono', monospace; font-size: 6.4pt; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-3); padding: 3px 0; }
+  .arrow::before { content: '▼'; display: block; font-size: 6pt; color: var(--ink); line-height: 1; }
+  .yes { color: var(--up); font-weight: 700; } .no { color: var(--down); font-weight: 700; }
+  .note { font-size: 8.4pt; color: var(--ink-2); border-left: 2px solid var(--ink); padding-left: 8px; margin-top: 8px; }
+  .tight li { margin: 2.5px 0; }
+  table.compact { font-size: 8.6pt; } table.compact td { padding: 3.5px 8px 3.5px 0; }
+</style>
+</head>
+<body>
+
+<!-- ============================================================ 1 -->
+<section class="page">
+  <div class="folio"><span><b>CreatorX</b> · Product and architecture overview</span><span>December 2026 · 1 / 6</span></div>
+  <div class="stamp">Paper money edition</div>
+
+  <h1>Creator<i>X</i></h1>
+  <p class="lede" style="margin-top:12px; max-width: 5.6in">An exchange where investors buy a share of a creator’s <mark>future revenue</mark>, get paid from it every month, and can sell the share to someone else.</p>
+
+  <div class="facts">
+    <div class="fact"><div class="k">Status</div><div class="v">Working</div><div class="s">full exchange, paper money</div></div>
+    <div class="fact"><div class="k">Automated tests</div><div class="v">145</div><div class="s">15 files, all passing</div></div>
+    <div class="fact"><div class="k">Code</div><div class="v">TypeScript</div><div class="s">server, web and model</div></div>
+    <div class="fact"><div class="k">Runs with</div><div class="v">1 command</div><div class="s"><span class="mono">npm run dev</span>, no database to install</div></div>
+  </div>
+
+  <div class="cols c12">
+    <div>
+      <h3>One share is</h3>
+      <ul>
+        <li><b>A claim on revenue.</b> A fixed % of named income sources, split across the shares, every month.</li>
+        <li><b>For a fixed term.</b> 12 to 84 months. After the last payout it is worth nothing more.</li>
+        <li><b>Paid to the holder.</b> Whoever holds it at month end gets that month’s payout.</li>
+      </ul>
+      <h3>It is not</h3>
+      <ul>
+        <li>Ownership of the creator, channel or content.</li>
+        <li>A vote or a say in what they make.</li>
+        <li>A loan: no fixed amount, no principal. If revenue falls, payouts fall.</li>
+      </ul>
+      <h3>Who uses it</h3>
+      <table>
+        <tr><td>Investor</td><td>Subscribes to offerings, trades, collects monthly payouts</td></tr>
+        <tr><td>Creator</td><td>Prices an offering, passes four checks, raises capital</td></tr>
+        <tr><td>Staff</td><td>Confirm channel and revenue, approve, watch the books</td></tr>
+      </table>
+    </div>
+    <div>
+      <div class="shot"><img src="img/markets.jpg" alt="The CreatorX market page"></div>
+      <div class="cap">The market page, day edition. A live index, the news wire and every listing.</div>
+    </div>
+  </div>
+
+  <div class="foot"><span>github.com/mego74/creatorx</span><span>Every creator, price and trader shown is fictional</span></div>
+</section>
+
+<!-- ============================================================ 2 -->
+<section class="page">
+  <div class="folio"><span><b>CreatorX</b> · How it works</span><span>2 / 6</span></div>
+  <h2>From application to monthly payout</h2>
+  <p class="sub">One path, six stages. Money only moves at the three marked ones.</p>
+
+  <div class="flow">
+    <div class="step"><div class="i">01</div><div class="t">Apply</div><div class="d">Creator sets share %, term and raise. The model shows what it is worth.</div></div>
+    <div class="step"><div class="i">02</div><div class="t">Four checks</div><div class="d">Channel, revenue, agreement, collection. Staff approve.</div></div>
+    <div class="step hot"><div class="i">03 · money</div><div class="t">Offering</div><div class="d">21 days, fixed price. Cash waits in escrow.</div></div>
+    <div class="step hot"><div class="i">04 · money</div><div class="t">Settle</div><div class="d">≥ 60% sold: shares issued, creator paid. Else everyone refunded.</div></div>
+    <div class="step"><div class="i">05</div><div class="t">Trade</div><div class="d">Order book. Limit and market orders, price-time priority.</div></div>
+    <div class="step hot"><div class="i">06 · money</div><div class="t">Payout</div><div class="d">Monthly, pro rata, to the cent. Matures after the last month.</div></div>
+  </div>
+
+  <div class="cols c2" style="margin-top:14px">
+    <div>
+      <h3>The numbers that govern it</h3>
+      <table>
+        <tr><th>Rule</th><th>Value</th></tr>
+        <tr><td>Revenue share</td><td class="n">1% – 30%</td></tr>
+        <tr><td>Term</td><td class="n">12 – 84 months</td></tr>
+        <tr><td>Raise</td><td class="n">$5,000 – $5,000,000</td></tr>
+        <tr><td>Offering window</td><td class="n">21 market days</td></tr>
+        <tr><td>Minimum to settle</td><td class="n">60% subscribed</td></tr>
+        <tr><td>One investor’s cap</td><td class="n">10% of an offering</td></tr>
+        <tr><td>Placement fee</td><td class="n">4% of capital raised</td></tr>
+        <tr><td>Trading fee</td><td class="n">0.5%, taker only</td></tr>
+        <tr><td>Market-order collar</td><td class="n">5% from best price</td></tr>
+        <tr><td>Open orders per account</td><td class="n">100</td></tr>
+      </table>
+      <h3>Payout formula</h3>
+      <p class="mono" style="font-size:7.5pt; line-height:1.6; white-space:nowrap">pool &nbsp; = ⌊ eligible × share % × issued ÷ authorised ⌋<br>holder = pool × holder’s shares ÷ outstanding</p>
+      <p class="note">Rounded by largest remainder, so the payouts always add up to the pool exactly.</p>
+    </div>
+    <div>
+      <h3>Pricing a share</h3>
+      <ul>
+        <li><b>Model value</b> = projected monthly payouts for the remaining term, discounted for time and risk.</li>
+        <li><b>Growth</b> is estimated from the track record (robust to one-off spikes) and fades over time.</li>
+        <li><b>Risk</b> sets the discount rate: volatility and dependence on one income source.</li>
+        <li><b>Market price</b> is whatever the order book says. The model is shown next to it, never forced.</li>
+      </ul>
+      <div class="shot" style="margin-top:12px"><img src="img/studio.jpg" alt="The Creator Studio pricing calculator"></div>
+      <div class="cap">Creator Studio. A creator sees the cost of capital before committing.</div>
+    </div>
+  </div>
+  <div class="foot"><span>CreatorX overview</span><span>How it works</span></div>
+</section>
+
+<!-- ============================================================ 3 -->
+<section class="page">
+  <div class="folio"><span><b>CreatorX</b> · Architecture</span><span>3 / 6</span></div>
+  <h2>Architecture</h2>
+  <p class="sub">One Node process. Every change to money, shares or orders goes through a single doorway.</p>
+
+  <div class="cols c21">
+    <div>
+      <div class="box"><div class="k">Browser</div><div class="t">React 19 · Vite · Tailwind</div><div class="d">Markets, security page, order ticket, offerings, portfolio, wallet, Creator Studio, Operations desk.</div></div>
+      <div class="arrow">REST for commands and reads · Server-sent events for prices and news</div>
+      <div class="box"><div class="k">API</div><div class="t">Hono</div><div class="d">Sessions (hashed tokens, scrypt passwords) · input validation · rate limits · host and origin checks.</div></div>
+      <div class="arrow">Commands only</div>
+      <div class="box ink"><div class="k">The doorway</div><div class="t">Exchange (sequencer)</div><div class="d">One command at a time · one database transaction each · a database-wide lock · the outside world is told only after commit.</div></div>
+      <div class="arrow">Inside the transaction</div>
+      <div class="cols c3" style="gap:6px">
+        <div class="box"><div class="t" style="font-size:10pt">Ledger</div><div class="d">Double entry, holds</div></div>
+        <div class="box"><div class="t" style="font-size:10pt">Orders</div><div class="d">Matching engine</div></div>
+        <div class="box"><div class="t" style="font-size:10pt">Offerings</div><div class="d">Escrow, settlement</div></div>
+        <div class="box"><div class="t" style="font-size:10pt">Payouts</div><div class="d">Monthly, batched</div></div>
+        <div class="box"><div class="t" style="font-size:10pt">Verification</div><div class="d">The four checks</div></div>
+        <div class="box"><div class="t" style="font-size:10pt">Statements</div><div class="d">Confirmed revenue</div></div>
+      </div>
+      <div class="arrow">Plain SQL</div>
+      <div class="box"><div class="k">Database</div><div class="t">Postgres</div><div class="d">Embedded (PGlite) locally and in tests · a Postgres server in production via <span class="mono">DATABASE_URL</span>. Same SQL on both.</div></div>
+    </div>
+    <div>
+      <h3>Around the doorway</h3>
+      <table>
+        <tr><td>Scheduler</td><td>Rolls the day, closes the month, settles offerings, runs reconciliation. Survives stalls and restarts.</td></tr>
+        <tr><td>Read models</td><td>SQL queries for every screen. Never write.</td></tr>
+        <tr><td>Event bus</td><td>Pushes prices, news and account changes to browsers.</td></tr>
+        <tr><td>Valuation</td><td>One model, shared by server and browser.</td></tr>
+        <tr><td>Reconciler</td><td>Re-derives every balance from the journal. 12 invariants.</td></tr>
+      </table>
+      <h3>The simulated market</h3>
+      <ul class="tight">
+        <li>18 invented creators, 2 years of history</li>
+        <li>1 market maker + 24 crowd bots</li>
+        <li>Bots are ordinary accounts: no privileges</li>
+        <li>1 market day = 8 seconds</li>
+        <li>Pauses when nobody is connected</li>
+      </ul>
+      <h3>Stack</h3>
+      <table>
+        <tr><td>Language</td><td>TypeScript, Node 22+</td></tr>
+        <tr><td>Server</td><td>Hono, zod, raw SQL</td></tr>
+        <tr><td>Web</td><td>React, TanStack Query</td></tr>
+        <tr><td>Tests</td><td>Vitest, fast-check</td></tr>
+      </table>
+      <div class="shot" style="margin-top:14px; width:82%"><img src="img/security.jpg" alt="A security page with its order ticket"></div>
+      <div class="cap">The trading screen: price against model, order ticket, live book.</div>
+    </div>
+  </div>
+  <div class="foot"><span>CreatorX overview</span><span>Architecture</span></div>
+</section>
+
+<!-- ============================================================ 4 -->
+<section class="page">
+  <div class="folio"><span><b>CreatorX</b> · Trust</span><span>4 / 6</span></div>
+  <h2>Nothing lists unchecked</h2>
+  <p class="sub">An application is a pitch, not a fact. Approval is refused until all four checks have passed.</p>
+
+  <table>
+    <tr><th style="width:15%">Check</th><th style="width:29%">The creator</th><th style="width:31%">Staff</th><th>What is kept</th></tr>
+    <tr><td>1 · Channel</td><td>Puts a one-off code in the channel description</td><td>See it there and confirm</td><td>Who confirmed, when, how</td></tr>
+    <tr><td>2 · Revenue</td><td>States 12 months by source; says where the proof is</td><td>Confirm at source: viewer access to the platform’s own figures, or statements</td><td>Each month, the method, the reviewer</td></tr>
+    <tr><td>3 · Agreement</td><td>Reads and signs, in their own name</td><td>—</td><td>The signed words + SHA-256 fingerprint. Investors can read it</td></tr>
+    <tr><td>4 · Collection</td><td>Authorises collection at source: payout routing or direct debit</td><td>—</td><td>The mandate</td></tr>
+  </table>
+
+  <div class="cols c2" style="margin-top:6px">
+    <div>
+      <h3>Automatic red flags on statements</h3>
+      <ul class="tight">
+        <li>Revenue well below the pitch</li>
+        <li>A month that more than triples</li>
+        <li>A month with no revenue</li>
+        <li>A growth claim the record does not support</li>
+        <li>Revenue out of proportion to the audience</li>
+      </ul>
+      <p class="note">Flags inform the reviewer. They do not decide.</p>
+
+      <h3>After listing</h3>
+      <ul>
+        <li>The creator states each month when it ends.</li>
+        <li><b>Confirming it does three things at once:</b> records it, collects it, pays investors.</li>
+        <li>Until then nobody is paid on it. Months are confirmed in order.</li>
+        <li>Investors see when a month is waiting on a statement.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Recruiting the first creators</h3>
+      <ul>
+        <li>Staff issue one-time invitation codes.</li>
+        <li><span class="mono">STUDIO_INVITE_ONLY=true</span> makes a code the only way to apply.</li>
+      </ul>
+      <h3>Privacy</h3>
+      <ul>
+        <li>An application in review, or rejected, does not exist for anyone but its owner and staff.</li>
+        <li>Investors see outcomes and methods, never the code, the signer’s name or reviewer notes.</li>
+      </ul>
+      <h3>In the demo</h3>
+      <ul>
+        <li>Creators are invented, so a track record is generated around the pitch.</li>
+        <li>An automated reviewer stands in for staff. <b>It checks nothing</b>, and every such listing is labelled <mark>Simulated</mark>.</li>
+        <li>It never acts on a real creator.</li>
+      </ul>
+    </div>
+  </div>
+  <h3 style="margin-top:20px">The gate</h3>
+  <div class="flow">
+    <div class="step"><div class="i">Creator + staff</div><div class="t">Channel</div><div class="d">Code on the channel, seen by staff</div></div>
+    <div class="step"><div class="i">Creator + staff</div><div class="t">Revenue</div><div class="d">12 months stated, confirmed at source</div></div>
+    <div class="step"><div class="i">Creator</div><div class="t">Agreement</div><div class="d">Signed, fingerprinted</div></div>
+    <div class="step"><div class="i">Creator</div><div class="t">Collection</div><div class="d">Authorised at source</div></div>
+    <div class="step hot"><div class="i">Staff</div><div class="t">Approve</div><div class="d">Refused unless all four have passed</div></div>
+    <div class="step"><div class="i">Then</div><div class="t">Offering opens</div><div class="d">21 days, in front of investors</div></div>
+  </div>
+  <div class="foot"><span>CreatorX overview</span><span>Trust</span></div>
+</section>
+
+<!-- ============================================================ 5 -->
+<section class="page">
+  <div class="folio"><span><b>CreatorX</b> · Reliability</span><span>5 / 6</span></div>
+  <h2>Why the books can be trusted</h2>
+  <p class="sub">Correctness is enforced three times: in the code, in the database, and by an independent check.</p>
+
+  <div class="cols c2">
+    <div>
+      <h3>Rules the money code keeps</h3>
+      <table>
+        <tr><td>Integers only</td><td>Whole cents and basis points. No floats in any balance.</td></tr>
+        <tr><td>Double entry</td><td>Every movement is a journal entry that sums to zero.</td></tr>
+        <tr><td>Append-only</td><td>The journal cannot be edited or deleted.</td></tr>
+        <tr><td>One writer</td><td>One command at a time, all-or-nothing.</td></tr>
+        <tr><td>Reservations</td><td>A buy holds its cash, a sell reserves its shares.</td></tr>
+        <tr><td>Safe retries</td><td>Orders, subscriptions and deposits carry an idempotency key.</td></tr>
+      </table>
+      <h3>The database refuses bad books</h3>
+      <ul class="tight">
+        <li>Trigger rejects an entry that does not balance</li>
+        <li>Triggers block edits to the journal</li>
+        <li>Constraints forbid overdrafts and overselling</li>
+      </ul>
+      <h3>Reconciler · 12 invariants</h3>
+      <ul class="tight">
+        <li>Ledger nets to zero · balances match the journal</li>
+        <li>Holds match open orders · shares are conserved</li>
+        <li>Escrow matches subscriptions · payouts equal their pool</li>
+        <li>Fills match the tape · no crossed books</li>
+      </ul>
+      <p class="note">Runs on a schedule, on demand, and after every test, including a property test that throws random order flow at the engine.</p>
+    </div>
+    <div>
+      <h3>Hardening done after an independent review</h3>
+      <table>
+        <tr><td>Calendar</td><td>Survives a sleeping laptop, a crash and a restart without skipping or rushing days.</td></tr>
+        <tr><td>Processes</td><td>A second copy cannot open the same data; commands stay serialised across processes.</td></tr>
+        <tr><td>Sign-in</td><td>Rate limits ignore forged addresses; guessing is stopped per address and account; no lockout of others.</td></tr>
+        <tr><td>Privacy</td><td>Unreviewed applications cannot be read through any side endpoint.</td></tr>
+        <tr><td>Payouts</td><td>Self-healing, paid in bounded batches.</td></tr>
+        <tr><td>Bots</td><td>One refused quote no longer freezes the market.</td></tr>
+      </table>
+      <h3>Data model · 26 tables</h3>
+      <table>
+        <tr><td>People</td><td class="mono" style="font-size:7.4pt">users, sessions</td></tr>
+        <tr><td>Ledger</td><td class="mono" style="font-size:7.4pt">accounts, journal_entries, journal_lines</td></tr>
+        <tr><td>Creators</td><td class="mono" style="font-size:7.4pt">creators, revenue_reports, revenue_statements, verifications, creator_invites</td></tr>
+        <tr><td>Market</td><td class="mono" style="font-size:7.4pt">securities, offerings, subscriptions, positions, orders, trades, candles</td></tr>
+        <tr><td>Payouts</td><td class="mono" style="font-size:7.4pt">distributions, distribution_payouts</td></tr>
+        <tr><td>Other</td><td class="mono" style="font-size:7.4pt">market_events, notifications, watchlist, portfolio_snapshots, platform_state, audit_log, reconciliations</td></tr>
+      </table>
+    </div>
+  </div>
+  <h3 style="margin-top:14px">API surface · REST for commands and reads, server-sent events for live data</h3>
+  <table class="compact">
+    <tr><th style="width:14%">Area</th><th style="width:44%">What it covers</th><th>Paths</th></tr>
+    <tr><td>Accounts</td><td>Guest, email and demo sign-in; sessions</td><td class="mono" style="font-size:7.6pt">/api/auth/* · /api/session</td></tr>
+    <tr><td>Market</td><td>Listings, a security, candles, book, fundamentals, news, live stream</td><td class="mono" style="font-size:7.6pt">/api/market · /api/securities/:t/* · /api/stream</td></tr>
+    <tr><td>Trading</td><td>Preview, place and cancel orders; subscribe to offerings</td><td class="mono" style="font-size:7.6pt">/api/orders · /api/offerings/:id/*</td></tr>
+    <tr><td>Portfolio</td><td>Holdings, history, income, wallet, notifications, watchlist</td><td class="mono" style="font-size:7.6pt">/api/portfolio/* · /api/wallet</td></tr>
+    <tr><td>Studio</td><td>Apply, the four checks, monthly statements</td><td class="mono" style="font-size:7.6pt">/api/studio/*</td></tr>
+    <tr><td>Operations</td><td>Review, confirm checks and statements, invitations, journal, audit, reconcile, clock</td><td class="mono" style="font-size:7.6pt">/api/ops/*</td></tr>
+  </table>
+  <div class="foot"><span>CreatorX overview</span><span>Reliability</span></div>
+</section>
+
+<!-- ============================================================ 6 -->
+<section class="page">
+  <div class="folio"><span><b>CreatorX</b> · Running it, and what is real</span><span>6 / 6</span></div>
+  <h2>Running it, and what is real</h2>
+  <p class="sub">The machinery is real. The money, the creators and the other traders are not.</p>
+
+  <div class="cols c2">
+    <div>
+      <h3>Run</h3>
+      <table>
+        <tr><td class="mono">npm install</td><td>Once</td></tr>
+        <tr><td class="mono">npm run dev</td><td>Web on :5173, API on :8787</td></tr>
+        <tr><td class="mono">npm run check</td><td>Types, 145 tests, production build</td></tr>
+        <tr><td class="mono">npm run reset</td><td>Fresh market (stop the app first)</td></tr>
+        <tr><td class="mono">npm start</td><td>Production: one process serves API and web</td></tr>
+      </table>
+      <h3>Settings that matter</h3>
+      <table>
+        <tr><td class="mono">DATABASE_URL</td><td>Postgres server. Empty = embedded</td></tr>
+        <tr><td class="mono">DEMO_MODE</td><td>One-click sign-ins, automated reviewer</td></tr>
+        <tr><td class="mono">ADMIN_EMAIL / _PASSWORD</td><td>The operations login</td></tr>
+        <tr><td class="mono">STUDIO_INVITE_ONLY</td><td>Applications by invitation</td></tr>
+        <tr><td class="mono">SIM_ENABLED</td><td><span class="mono">false</span> = no bots, real-time clock</td></tr>
+        <tr><td class="mono">TRUST_PROXY</td><td>Proxies in front (rate limits)</td></tr>
+        <tr><td class="mono">ALLOWED_HOSTS</td><td>Your domain</td></tr>
+      </table>
+      <h3>Main screens</h3>
+      <p style="font-size:8.6pt; color: var(--ink-2)">Markets · Security (chart, book, ticket, contract) · Offerings · Portfolio · Wallet · Creator Studio · Operations desk</p>
+    </div>
+    <div>
+      <h3>Real or simulated</h3>
+      <table>
+        <tr><th>Part</th><th>Today</th></tr>
+        <tr><td>Accounts, passwords, sessions</td><td class="yes">Real</td></tr>
+        <tr><td>Ledger, matching, fees, escrow</td><td class="yes">Real</td></tr>
+        <tr><td>Payout maths, reconciliation</td><td class="yes">Real</td></tr>
+        <tr><td>Checks, approval gate, audit trail</td><td class="yes">Real</td></tr>
+        <tr><td>Money</td><td class="no">Paper</td></tr>
+        <tr><td>Creators and their revenue</td><td class="no">Invented</td></tr>
+        <tr><td>Other traders</td><td class="no">Bots</td></tr>
+        <tr><td>Time</td><td class="no">8 s per day</td></tr>
+      </table>
+      <h3>Not built or not proven</h3>
+      <ul class="tight">
+        <li>Pulling revenue from YouTube directly (needs Google credentials)</li>
+        <li>Real payments, bank accounts, withdrawals</li>
+        <li>Identity checks (KYC), email verification, password reset</li>
+        <li>Tested against a standalone Postgres server under load</li>
+        <li>The Docker image has never been built</li>
+      </ul>
+      <h3>To go live with real money</h3>
+      <ul class="tight">
+        <li>A licensed intermediary for offerings and trading</li>
+        <li>A banking partner for collection and payouts</li>
+        <li>Disclosure and trading rules for creators, who hold inside information</li>
+      </ul>
+    </div>
+  </div>
+  <div class="foot"><span>github.com/mego74/creatorx</span><span>Every creator, price and trader shown is fictional</span></div>
+</section>
+
+</body>
+</html>
