@@ -1,10 +1,11 @@
 import { testConfig } from '../server/config'
-import { openDb, type Db } from '../server/db'
+import { openDb, type Db, type Tx } from '../server/db'
 import { migrate } from '../server/db/schema'
 import { Effects, type EngineCtx } from '../server/domain/context'
 import { ensureSystemAccounts } from '../server/domain/ledger'
 import { reconcile } from '../server/domain/reconcile'
 import { createUser, depositPaper, type Role } from '../server/domain/users'
+import { authorizeCollection, claimChannel, decideChannel, decideRevenue, signAgreement, submitRevenue } from '../server/domain/verification'
 import { newId } from '../server/ids'
 import { ManualClock } from '../server/lib/clock'
 
@@ -141,4 +142,18 @@ export async function positionOf(
     realized: row?.realized_pnl_cents ?? 0,
     income: row?.income_cents ?? 0,
   }
+}
+
+/**
+ * Take an invented creator's application through all four checks, with a member
+ * of staff confirming the two that staff confirm. For tests that need a listing
+ * approved and are not about the checks themselves.
+ */
+export async function passSimulatedChecks(tx: Tx, ctx: EngineCtx, a: { offeringId: string; owner: string }, staffId: string | null = null): Promise<void> {
+  await claimChannel(tx, ctx, a.offeringId, a.owner)
+  await decideChannel(tx, ctx, a.offeringId, staffId, { verified: true, method: 'staff' })
+  await submitRevenue(tx, ctx, a.offeringId, a.owner, { evidence: '' })
+  await decideRevenue(tx, ctx, a.offeringId, staffId, { verified: true, method: 'documents' })
+  await signAgreement(tx, ctx, a.offeringId, a.owner, { name: 'Test Creator', accept: true, ip: null })
+  await authorizeCollection(tx, ctx, a.offeringId, a.owner, 'payout_routing')
 }

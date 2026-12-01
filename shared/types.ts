@@ -127,6 +127,8 @@ export interface SecurityDetail extends SecuritySummary {
   watching: boolean
   position: PositionView | null
   offeringId: string | null
+  /** How the listing was checked before it was allowed to open. */
+  verification: VerificationSummary
 }
 
 export interface Candle {
@@ -363,6 +365,103 @@ export interface OfferingView {
   maxSharesPerInvestor: number
   reviewNote: string | null
   mine: boolean
+  /** How the listing was checked, or is being checked. */
+  verification: VerificationSummary
+}
+
+// ------------------------------------------------------------ gatekeeping --
+
+export type ChannelStatus = 'pending' | 'claimed' | 'verified' | 'failed'
+export type RevenueStatus = 'pending' | 'submitted' | 'verified' | 'rejected'
+export type AgreementStatus = 'pending' | 'signed'
+export type CollectionStatus = 'pending' | 'authorized'
+/** How a channel was shown to be the applicant's. `demo` means nothing was actually checked. */
+export type ChannelMethod = 'youtube_api' | 'staff' | 'demo'
+/** How revenue was confirmed: staff saw it on the platform itself, staff read documents, or it was pulled directly. */
+export type RevenueMethod = 'platform_access' | 'documents' | 'connected' | 'demo'
+export type CollectionMethod = 'payout_routing' | 'direct_debit' | 'demo'
+
+/** The four things an application must pass before its offering may open. */
+export interface Gates {
+  channel: ChannelStatus
+  revenue: RevenueStatus
+  agreement: AgreementStatus
+  collection: CollectionStatus
+}
+
+/** One month of revenue as stated by the creator, in cents. */
+export interface StatementFigures {
+  period: string
+  ads: number
+  sponsors: number
+  merch: number
+  memberships: number
+}
+
+export interface StatementView extends StatementFigures {
+  status: 'submitted' | 'confirmed' | 'rejected'
+}
+
+/** Something in a set of statements a reviewer should look at before confirming. */
+export interface StatementFlag {
+  code: string
+  message: string
+}
+
+/** What anyone may know about how a listing was checked. */
+export interface VerificationSummary {
+  gates: Gates
+  /** Every gate has passed. */
+  verified: boolean
+  /** The checks were simulated: this is one of the demo's invented creators. */
+  simulated: boolean
+  channelMethod: ChannelMethod | null
+  channelAt: string | null
+  revenueMethod: RevenueMethod | null
+  revenueAt: string | null
+  /** Months of revenue on the confirmed record. */
+  revenueMonths: number
+  agreementAt: string | null
+  agreementHash: string | null
+  collectionMethod: CollectionMethod | null
+  collectionAt: string | null
+}
+
+/** What the applicant and staff see while an application is being checked. */
+export interface VerificationView {
+  offeringId: string
+  gates: Gates
+  /** Every gate has passed: the application may be approved. */
+  ready: boolean
+  /** The creator has done their part; the rest is for staff. */
+  awaitingReview: boolean
+  simulated: boolean
+  channel: {
+    code: string
+    handle: string
+    url: string
+    status: ChannelStatus
+    method: ChannelMethod | null
+    note: string | null
+    at: string | null
+    evidence: Record<string, unknown>
+  }
+  revenue: {
+    status: RevenueStatus
+    method: RevenueMethod | null
+    /** Where the creator says the proof can be seen. */
+    evidence: string
+    note: string | null
+    at: string | null
+    /** The track record was generated for an invented creator, who therefore has no figures of their own to enter. */
+    generated: boolean
+    /** The months a track record must cover, oldest first. */
+    periods: string[]
+    statements: StatementView[]
+    flags: StatementFlag[]
+  }
+  agreement: { status: AgreementStatus; hash: string | null; signedName: string | null; signedAt: string | null }
+  collection: { status: CollectionStatus; method: CollectionMethod | null; at: string | null }
 }
 
 export interface StudioApplication {
@@ -384,8 +483,27 @@ export interface StudioApplication {
   useOfFunds: string
 }
 
+/** The revenue-share agreement behind an offering. The signer's name is only given to the creator and to staff. */
+export interface AgreementView {
+  text: string
+  /** SHA-256 of the signed text; null until it is signed. */
+  hash: string | null
+  signedAt: string | null
+  signedName?: string | null
+}
+
+/** An application waiting on staff, with everything a reviewer needs to decide it. */
+export interface ReviewItem {
+  offering: OfferingView
+  verification: VerificationView
+  /** What the applicant claimed up front. */
+  pitch: { monthlyRevenueCents: number; growthAnnualBps: number; subscribers: number }
+}
+
 export interface StudioListing {
   offering: OfferingView
+  /** The checks on this listing, with the working details only its owner and staff see. */
+  verification: VerificationView
   securityStatus: SecurityStatus
   /** Capital received, net of the placement fee. */
   proceedsCents: number
@@ -425,7 +543,7 @@ export interface OpsOverview {
   offeringsLive: number
   reconciliation: { ok: boolean; ranAt: string; checks: ReconcileCheck[] } | null
   trialBalance: { type: string; accounts: number; balanceCents: number }[]
-  reviewQueue: OfferingView[]
+  reviewQueue: ReviewItem[]
 }
 
 export interface JournalEntryView {

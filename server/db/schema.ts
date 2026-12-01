@@ -5,6 +5,34 @@ import type { Db } from './index'
  * All money is BIGINT cents, all rates are INT basis points, market days and
  * periods are sortable TEXT ("2026-11-30", "2026-11").
  */
+/**
+ * Gives every offering that has no verification record a simulated one: passed,
+ * by method "demo", unless it is still in review or was rejected. Used by the
+ * migration that introduced the checks (for databases that already had
+ * offerings) and by the seeder (the demo's invented creators were, in their
+ * fiction, checked like anyone else). Part of migration 002: do not change it.
+ */
+export const SIMULATED_CHECKS_SQL = /* sql */ `
+INSERT INTO verifications (offering_id, creator_id, applied_at, channel_code,
+                           channel_status, channel_method, channel_at,
+                           revenue_status, revenue_method, revenue_at,
+                           agreement_status, agreement_at,
+                           collection_status, collection_method, collection_at)
+SELECT o.id, s.creator_id, COALESCE(o.opens_at, o.created_at), 'creatorx-' || substr(md5(o.id), 1, 10),
+       CASE WHEN o.status IN ('in_review', 'rejected') THEN 'pending' ELSE 'verified' END,
+       CASE WHEN o.status IN ('in_review', 'rejected') THEN NULL ELSE 'demo' END,
+       CASE WHEN o.status IN ('in_review', 'rejected') THEN NULL ELSE o.created_at END,
+       CASE WHEN o.status IN ('in_review', 'rejected') THEN 'pending' ELSE 'verified' END,
+       CASE WHEN o.status IN ('in_review', 'rejected') THEN NULL ELSE 'demo' END,
+       CASE WHEN o.status IN ('in_review', 'rejected') THEN NULL ELSE o.created_at END,
+       CASE WHEN o.status IN ('in_review', 'rejected') THEN 'pending' ELSE 'signed' END,
+       CASE WHEN o.status IN ('in_review', 'rejected') THEN NULL ELSE o.created_at END,
+       CASE WHEN o.status IN ('in_review', 'rejected') THEN 'pending' ELSE 'authorized' END,
+       CASE WHEN o.status IN ('in_review', 'rejected') THEN NULL ELSE 'demo' END,
+       CASE WHEN o.status IN ('in_review', 'rejected') THEN NULL ELSE o.created_at END
+FROM offerings o JOIN securities s ON s.id = o.security_id
+WHERE NOT EXISTS (SELECT 1 FROM verifications v WHERE v.offering_id = o.id)`
+
 export const MIGRATIONS: { id: string; sql: string }[] = [
   {
     id: '001_core',
@@ -359,6 +387,97 @@ CREATE TABLE reconciliations (
   sim_time TIMESTAMPTZ,
   ran_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+`,
+  },
+  {
+    id: '002_gatekeeping',
+    sql: /* sql */ `
+-- ----------------------------------------------------------- gatekeeping --
+-- What an application has to prove before its offering may open: that the
+-- channel is the applicant's, that the revenue is real, that the agreement is
+-- signed, and that the revenue share can be collected. One row per offering;
+-- every confirmation records who made it, how and when.
+CREATE TABLE verifications (
+  offering_id        TEXT PRIMARY KEY REFERENCES offerings(id),
+  creator_id         TEXT NOT NULL REFERENCES creators(id),
+  -- When it was applied for, in market time: the track record covers the twelve months before it.
+  applied_at         TIMESTAMPTZ NOT NULL,
+  -- What the applicant claimed up front (revenue, growth, audience), kept to compare with what is confirmed.
+  pitch              JSONB NOT NULL DEFAULT '{}',
+
+  channel_code       TEXT NOT NULL UNIQUE,
+  channel_status     TEXT NOT NULL DEFAULT 'pending' CHECK (channel_status IN ('pending', 'claimed', 'verified', 'failed')),
+  channel_method     TEXT CHECK (channel_method IN ('youtube_api', 'staff', 'demo')),
+  channel_note       TEXT,
+  channel_evidence   JSONB NOT NULL DEFAULT '{}',
+  channel_by         TEXT REFERENCES users(id),
+  channel_at         TIMESTAMPTZ,
+
+  revenue_status     TEXT NOT NULL DEFAULT 'pending' CHECK (revenue_status IN ('pending', 'submitted', 'verified', 'rejected')),
+  revenue_method     TEXT CHECK (revenue_method IN ('platform_access', 'documents', 'connected', 'demo')),
+  revenue_evidence   TEXT NOT NULL DEFAULT '',
+  revenue_note       TEXT,
+  revenue_by         TEXT REFERENCES users(id),
+  revenue_at         TIMESTAMPTZ,
+
+  agreement_status   TEXT NOT NULL DEFAULT 'pending' CHECK (agreement_status IN ('pending', 'signed')),
+  agreement_text     TEXT,
+  agreement_hash     TEXT,
+  agreement_name     TEXT,
+  agreement_by       TEXT REFERENCES users(id),
+  agreement_at       TIMESTAMPTZ,
+  agreement_ip       TEXT,
+
+  collection_status  TEXT NOT NULL DEFAULT 'pending' CHECK (collection_status IN ('pending', 'authorized')),
+  collection_method  TEXT CHECK (collection_method IN ('payout_routing', 'direct_debit', 'demo')),
+  collection_at      TIMESTAMPTZ,
+
+  created_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX verifications_creator_idx ON verifications (creator_id);
+
+-- A month of revenue as the creator states it. It becomes part of the official
+-- record (revenue_reports), and can move money, only once staff confirm it.
+CREATE TABLE revenue_statements (
+  creator_id        TEXT NOT NULL REFERENCES creators(id),
+  period            TEXT NOT NULL,
+  ads_cents         BIGINT NOT NULL CHECK (ads_cents >= 0),
+  sponsors_cents    BIGINT NOT NULL CHECK (sponsors_cents >= 0),
+  merch_cents       BIGINT NOT NULL CHECK (merch_cents >= 0),
+  memberships_cents BIGINT NOT NULL CHECK (memberships_cents >= 0),
+  subscribers       BIGINT NOT NULL DEFAULT 0 CHECK (subscribers >= 0),
+  views             BIGINT NOT NULL DEFAULT 0 CHECK (views >= 0),
+  uploads           INT NOT NULL DEFAULT 0 CHECK (uploads >= 0),
+  status            TEXT NOT NULL DEFAULT 'submitted' CHECK (status IN ('submitted', 'confirmed', 'rejected')),
+  method            TEXT CHECK (method IN ('platform_access', 'documents', 'connected', 'demo')),
+  evidence          TEXT NOT NULL DEFAULT '',
+  note              TEXT,
+  submitted_by      TEXT REFERENCES users(id),
+  submitted_at      TIMESTAMPTZ NOT NULL,
+  confirmed_by      TEXT REFERENCES users(id),
+  confirmed_at      TIMESTAMPTZ,
+  PRIMARY KEY (creator_id, period)
+);
+CREATE INDEX revenue_statements_waiting_idx ON revenue_statements (submitted_at) WHERE status = 'submitted';
+
+-- Invitations staff hand to creators they have recruited.
+CREATE TABLE creator_invites (
+  code        TEXT PRIMARY KEY,
+  note        TEXT NOT NULL DEFAULT '',
+  created_by  TEXT REFERENCES users(id),
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  used_by     TEXT REFERENCES users(id),
+  used_at     TIMESTAMPTZ,
+  offering_id TEXT REFERENCES offerings(id),
+  revoked_at  TIMESTAMPTZ
+);
+
+-- Where a creator's monthly revenue comes from: the demo's model, or statements that staff confirm.
+ALTER TABLE creators ADD COLUMN revenue_source TEXT NOT NULL DEFAULT 'simulated'
+  CHECK (revenue_source IN ('simulated', 'statements'));
+
+-- Offerings that existed before these checks did belong to the simulated market.
+${SIMULATED_CHECKS_SQL};
 `,
   },
 ]

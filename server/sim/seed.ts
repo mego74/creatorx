@@ -10,6 +10,7 @@
 import type { Config } from '../config'
 import type { Db, Tx } from '../db'
 import { insertMany } from '../db'
+import { SIMULATED_CHECKS_SQL } from '../db/schema'
 import { Effects, type EngineCtx } from '../domain/context'
 import { ACCT, ensureAccount, ensureSystemAccounts } from '../domain/ledger'
 import { createListing, MIN_FILL_BPS, OFFERING_DAYS, settleOffering, subscribe } from '../domain/offerings'
@@ -390,6 +391,8 @@ export async function seedWorld(db: Db, config: Config, now: Date): Promise<Hous
        WHERE user_id = $1 AND seq <= (SELECT MAX(seq) FROM notifications WHERE user_id = $1) - 4`,
       [house.demo],
     )
+    // In their fiction the invented creators were checked like anyone else; the record says it was simulated.
+    await tx.exec(SIMULATED_CHECKS_SQL)
     await setState(tx, 'house', house)
     await setState(tx, 'clock', { simTime: now.toISOString() })
     await setState(tx, 'calendar', { lastDay: today })

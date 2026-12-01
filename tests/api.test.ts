@@ -83,6 +83,16 @@ describe('public market', () => {
 
     const detail = await c.get<SecurityDetail>('/api/securities/crct')
     expect(detail.body.ticker).toBe('CRCT')
+    // The demo's invented creators carry their checks like anyone else, marked as simulated.
+    expect(detail.body.verification).toMatchObject({
+      verified: true,
+      simulated: true,
+      gates: { channel: 'verified', revenue: 'verified', agreement: 'signed', collection: 'authorized' },
+      channelMethod: 'demo',
+      revenueMethod: 'demo',
+    })
+    expect(detail.body.verification.revenueMonths).toBeGreaterThanOrEqual(12)
+    for (const o of (await c.get<OfferingView[]>('/api/offerings')).body) expect([o.ticker, o.verification.verified, o.verification.simulated]).toEqual([o.ticker, true, true])
     expect(detail.body.valuation?.projectedPerShare.length).toBe(detail.body.remainingMonths)
     expect(detail.body.nextPayout?.period).toBe('2026-11')
     expect(detail.body.position).toBeNull()
@@ -299,17 +309,70 @@ describe('a creator', () => {
     expect(own.status).toBe(200)
     expect(own.body.revenue).toHaveLength(12)
 
+    // ------------------------------------------------ the four checks, creator's side
+    const id = applied.body.offeringId
+    const mine = async () => (await c.get<StudioView>('/api/studio')).body.listings.find((l) => l.offering.id === id)!.verification
+    const start = await mine()
+    expect(start.gates).toEqual({ channel: 'pending', revenue: 'pending', agreement: 'pending', collection: 'pending' })
+    expect(start.channel).toMatchObject({ handle: '@glasslantern', url: 'https://www.youtube.com/@glasslantern' })
+    expect(start.channel.code).toMatch(/^creatorx-/)
+    // Nobody else can act on, or read, the application's checks.
+    for (const step of ['channel', 'revenue', 'agreement', 'collection']) {
+      expect([step, (await stranger.post(`/api/studio/listings/${id}/${step}`, { evidence: '', name: 'Eve Example', accept: true, method: 'direct_debit' })).status]).toEqual([step, 404])
+    }
+    expect((await stranger.get(`/api/offerings/${id}/agreement`)).status).toBe(404)
+    expect((await client().get(`/api/offerings/${id}/agreement`)).status).toBe(404)
+
+    expect((await c.post(`/api/studio/listings/${id}/channel`)).status).toBe(200)
+    expect((await c.post(`/api/studio/listings/${id}/revenue`, { evidence: '' })).status).toBe(200)
+    const draft = await c.get<{ text: string; signedAt: string | null }>(`/api/offerings/${id}/agreement`)
+    expect(draft.body.text).toContain('Glass Lantern (@glasslantern)')
+    expect(draft.body.signedAt).toBeNull()
+    expect((await c.post(`/api/studio/listings/${id}/agreement`, { name: 'Dana Whitfield', accept: false })).status).toBe(400)
+    expect((await c.post(`/api/studio/listings/${id}/agreement`, { name: 'Dana Whitfield', accept: true })).status).toBe(200)
+    expect((await c.post(`/api/studio/listings/${id}/collection`, { method: 'wishful_thinking' })).status).toBe(400)
+    expect((await c.post(`/api/studio/listings/${id}/collection`, { method: 'payout_routing' })).status).toBe(200)
+    const waiting = await mine()
+    expect(waiting.gates).toEqual({ channel: 'claimed', revenue: 'submitted', agreement: 'signed', collection: 'authorized' })
+    expect(waiting).toMatchObject({ awaitingReview: true, ready: false })
+    expect(waiting.revenue.statements).toHaveLength(12)
+
+    // ------------------------------------------------------------ staff's side
     const ops = client()
     await ops.post('/api/auth/demo', { persona: 'ops' })
     const overview = (await ops.get<OpsOverview>('/api/ops/overview')).body
-    expect(overview.reviewQueue.map((o) => o.ticker)).toContain('GLAS')
-    expect((await ops.get(`/api/offerings/${applied.body.offeringId}`)).status).toBe(200)
+    const item = overview.reviewQueue.find((r) => r.offering.ticker === 'GLAS')!
+    expect(item.verification.channel.code).toBe(start.channel.code)
+    expect(item.pitch).toMatchObject({ monthlyRevenueCents: 2_400_000, subscribers: 180_000 })
+    expect((await ops.get(`/api/offerings/${id}`)).status).toBe(200)
     expect((await ops.get('/api/securities/GLAS/fundamentals')).status).toBe(200)
-    await ops.post(`/api/ops/offerings/${applied.body.offeringId}/review`, { decision: 'approve', note: 'Looks right.' })
+
+    // Staff cannot wave an application through: the two things only they can vouch for come first.
+    const early = await ops.post<{ error: { code: string; message: string } }>(`/api/ops/offerings/${id}/review`, { decision: 'approve' })
+    expect(early.status).toBe(409)
+    expect(early.body.error.code).toBe('NOT_VERIFIED')
+    expect(early.body.error.message).toMatch(/channel ownership, confirmed revenue\.$/)
+    // And the applicant cannot confirm their own checks.
+    expect((await c.post(`/api/ops/offerings/${id}/verify`, { gate: 'channel', verified: true })).status).toBe(403)
+
+    expect((await ops.post(`/api/ops/offerings/${id}/verify`, { gate: 'channel', verified: true, note: 'Code seen in the channel description.' })).status).toBe(200)
+    expect((await ops.post(`/api/ops/offerings/${id}/verify`, { gate: 'revenue', verified: true })).status).toBe(400) // how was it checked?
+    expect((await ops.post(`/api/ops/offerings/${id}/verify`, { gate: 'revenue', verified: true, method: 'documents', note: 'Matches the bank statements.' })).status).toBe(200)
+    expect((await mine()).ready).toBe(true)
+    expect((await ops.post(`/api/ops/offerings/${id}/review`, { decision: 'approve', note: 'Looks right.' })).status).toBe(200)
 
     const open = (await client().get<OfferingView>(`/api/offerings/${applied.body.offeringId}`)).body
     expect(open.status).toBe('live')
     expect(open.creator.verified).toBe(true)
+    // Investors can see what was checked and how, and read the agreement, but not who signed it or the working notes.
+    expect(open.verification).toMatchObject({ verified: true, simulated: false, channelMethod: 'staff', revenueMethod: 'documents', collectionMethod: 'payout_routing', revenueMonths: 12 })
+    expect(JSON.stringify(open)).not.toContain(start.channel.code)
+    expect(JSON.stringify(open)).not.toContain('Dana Whitfield')
+    const signed = await client().get<{ text: string; hash: string; signedAt: string; signedName?: string }>(`/api/offerings/${id}/agreement`)
+    expect(signed.body.text).toBe(draft.body.text)
+    expect(signed.body.hash).toMatch(/^[0-9a-f]{64}$/)
+    expect(signed.body.signedName).toBeUndefined()
+    expect((await c.get<{ signedName?: string }>(`/api/offerings/${id}/agreement`)).body.signedName).toBe('Dana Whitfield')
     // What the reviewer wrote stays between staff and the applicant.
     expect(open.reviewNote).toBeNull()
     expect((await c.get<OfferingView>(`/api/offerings/${applied.body.offeringId}`)).body.reviewNote).toBe('Looks right.')

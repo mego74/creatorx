@@ -1,10 +1,12 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { Check, Pause, Play, RefreshCw, X } from 'lucide-react'
+import { Check, ExternalLink, Pause, Play, RefreshCw, X } from 'lucide-react'
 import { useState } from 'react'
 import { fmtBps, fmtInt, fmtUsd } from '@shared/format'
-import type { JournalEntryView, OfferingView } from '@shared/types'
+import { periodLabel } from '@shared/time'
+import type { JournalEntryView, ReviewItem, RevenueMethod } from '@shared/types'
 import { Money } from '@/components/Price'
 import { Empty, ErrorNote, PageSkeleton, SectionHead, Stamp, Stat } from '@/components/ui'
+import { AgreementSheet, COLLECTION_METHOD, Flags, recordLine } from '@/components/Verification'
 import { api } from '@/lib/api'
 import { useAudit, useJournal, useOps } from '@/lib/queries'
 import { useSession } from '@/lib/session'
@@ -60,53 +62,198 @@ function Entry({ e }: { e: JournalEntryView }) {
   )
 }
 
-function Review({ o, onDone }: { o: OfferingView; onDone: () => void }) {
+type Outcome = { tone: 'done' | 'wait' | 'bad' | 'todo'; label: string }
+const OUTCOME: Record<Outcome['tone'], string> = {
+  done: 'bg-up-soft text-up',
+  wait: 'bg-mark text-[#17140f]',
+  bad: 'bg-down-soft text-down',
+  todo: 'bg-paper-2 text-ink-3',
+}
+
+function Gate({ title, outcome, children }: { title: string; outcome: Outcome; children: React.ReactNode }) {
+  return (
+    <div className="grid gap-x-5 gap-y-1.5 border-t border-rule py-3 md:grid-cols-[150px_1fr]">
+      <div>
+        <div className="text-[13px] font-semibold">{title}</div>
+        <span className={cn('mt-1 inline-block rounded-full px-2 py-0.5 text-[10.5px] font-semibold', OUTCOME[outcome.tone])}>{outcome.label}</span>
+      </div>
+      <div className="min-w-0 text-[13px] leading-relaxed text-ink-2">{children}</div>
+    </div>
+  )
+}
+
+/** One application, with the two checks only staff can make and the decision that follows them. */
+function Review({ item, onDone }: { item: ReviewItem; onDone: () => void }) {
+  const { offering: o, verification: v, pitch } = item
   const toast = useToast()
   const [busy, setBusy] = useState(false)
-  const decide = async (decision: 'approve' | 'reject') => {
+  const [note, setNote] = useState('')
+  const [method, setMethod] = useState<Exclude<RevenueMethod, 'demo'>>('platform_access')
+  const [showTable, setShowTable] = useState(false)
+  const [agreement, setAgreement] = useState(false)
+
+  const run = async (what: string, call: () => Promise<unknown>) => {
     setBusy(true)
     try {
-      await api.review(o.id, decision, decision === 'reject' ? 'Not approved by the operations desk.' : 'Approved by the operations desk.')
-      toast({ title: `${o.ticker} ${decision === 'approve' ? 'approved — offering is open' : 'rejected'}`, tone: decision === 'approve' ? 'ok' : 'plain' })
+      await call()
+      toast({ title: `${o.ticker}: ${what}`, tone: 'ok' })
+      setNote('')
       onDone()
     } catch (err) {
-      toast({ title: 'Could not record the decision', body: err instanceof Error ? err.message : undefined, tone: 'error' })
+      toast({ title: 'That was not recorded', body: err instanceof Error ? err.message : undefined, tone: 'error' })
     } finally {
       setBusy(false)
     }
   }
+  const said = note.trim() || undefined
+  const g = v.gates
   const ratio = o.fairValueCents ? o.priceCents / o.fairValueCents : null
+  const channel: Outcome =
+    g.channel === 'verified' ? { tone: 'done', label: 'Confirmed' } : g.channel === 'claimed' ? { tone: 'wait', label: 'Check it' } : g.channel === 'failed' ? { tone: 'bad', label: 'Not found' } : { tone: 'todo', label: 'Creator to do' }
+  const revenue: Outcome =
+    g.revenue === 'verified' ? { tone: 'done', label: 'Confirmed' } : g.revenue === 'submitted' ? { tone: 'wait', label: 'Check it' } : g.revenue === 'rejected' ? { tone: 'bad', label: 'Sent back' } : { tone: 'todo', label: 'Creator to do' }
+
   return (
-    <div className="border-b border-rule py-4">
+    <div className="border-b-[1.5px] border-ink py-5">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
-          <div className="text-[15px] font-semibold">
+          <div className="text-[16px] font-semibold">
             {o.creator.name} <span className="num ml-1 text-[12px] text-ink-3">{o.ticker}</span>
           </div>
           <div className="num mt-1 text-[12.5px] text-ink-2">
-            {fmtBps(o.revenueShareBps, { decimals: 0 })} of revenue · {o.termMonths} mo · raising {fmtUsd(o.targetCents, { compact: true })} · {fmtUsd(o.monthlyRevenueCents, { compact: true })}/mo
-            self-reported
+            {fmtBps(o.revenueShareBps, { decimals: 0 })} of revenue · {o.termMonths} mo · raising {fmtUsd(o.targetCents, { compact: true })}
           </div>
-          <div className="mt-1 text-[12.5px]">
+          <div className="num mt-0.5 text-[12.5px] text-ink-3">
+            Says: {fmtUsd(pitch.monthlyRevenueCents, { compact: true })}/mo · {fmtBps(pitch.growthAnnualBps, { decimals: 0, sign: true })} a year · {fmtInt(pitch.subscribers)} subscribers
+          </div>
+          <div className="mt-0.5 text-[12.5px]">
             {ratio !== null ? (
               <span className={ratio > 1.25 ? 'text-down' : ratio < 0.9 ? 'text-up' : 'text-ink-2'}>
                 Offer price is {fmtBps(Math.round(Math.abs(ratio - 1) * 10_000), { decimals: 0 })} {ratio >= 1 ? 'above' : 'below'} the model
                 {ratio > 1.25 ? ' — unlikely to fill' : ''}
               </span>
             ) : (
-              <span className="text-ink-3">No model value yet</span>
+              <span className="text-ink-3">No model value until revenue is confirmed</span>
             )}
           </div>
         </div>
-        <div className="flex gap-2">
-          <button className="btn btn-sm" disabled={busy} onClick={() => void decide('reject')}>
-            <X size={14} /> Reject
-          </button>
-          <button className="btn btn-ink btn-sm" disabled={busy} onClick={() => void decide('approve')}>
-            <Check size={14} /> Approve
-          </button>
-        </div>
+        <Stamp tone={v.ready ? 'up' : v.awaitingReview ? 'accent' : 'muted'} tilt={2} className="text-[10.5px]">
+          {v.ready ? 'Ready to approve' : v.awaitingReview ? 'Waiting on you' : 'Waiting on the creator'}
+        </Stamp>
       </div>
+
+      <div className="mt-4">
+        <Gate title="1 · Channel" outcome={channel}>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <a className="inline-flex items-center gap-1 font-medium text-ink underline decoration-rule-2 underline-offset-[3px]" href={v.channel.url} target="_blank" rel="noreferrer">
+              {v.channel.handle} <ExternalLink size={12} />
+            </a>
+            <span>
+              must show <code className="num rounded-sm bg-paper-2 px-1.5 py-0.5 font-semibold text-ink">{v.channel.code}</code> in its description
+            </span>
+          </div>
+          {v.channel.note && <div className="mt-1 text-ink-3">Note: {v.channel.note}</div>}
+          {g.channel !== 'verified' && (
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button className="btn btn-ink btn-sm" disabled={busy} onClick={() => void run('channel confirmed', () => api.verifyGate(o.id, { gate: 'channel', verified: true, note: said ?? 'Code seen on the channel.' }))}>
+                <Check size={13} /> I saw the code there
+              </button>
+              <button className="btn btn-sm" disabled={busy} onClick={() => void run('channel sent back', () => api.verifyGate(o.id, { gate: 'channel', verified: false, note: said ?? 'The code is not on the channel.' }))}>
+                <X size={13} /> It is not there
+              </button>
+            </div>
+          )}
+        </Gate>
+
+        <Gate title="2 · Revenue" outcome={revenue}>
+          <div className="num text-ink">{recordLine(v.revenue.statements)}</div>
+          {v.revenue.evidence && <div className="mt-1">Proof, according to the creator: {v.revenue.evidence}</div>}
+          {v.revenue.note && <div className="mt-1 text-ink-3">Note: {v.revenue.note}</div>}
+          <Flags flags={v.revenue.flags} lead="Look into before confirming" />
+          {v.revenue.statements.length > 0 && (
+            <button className="mt-2 text-[12px] font-semibold underline underline-offset-2" onClick={() => setShowTable(!showTable)}>
+              {showTable ? 'Hide the months' : 'Show every month'}
+            </button>
+          )}
+          {showTable && (
+            <div className="scroll-x mt-2">
+              <table className="sheet min-w-[420px]">
+                <thead>
+                  <tr>
+                    <th>Month</th>
+                    <th className="r">Ads</th>
+                    <th className="r">Sponsors</th>
+                    <th className="r">Merch</th>
+                    <th className="r">Members</th>
+                    <th className="r">Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {v.revenue.statements.map((m) => (
+                    <tr key={m.period}>
+                      <td className="num text-ink-2">{periodLabel(m.period)}</td>
+                      <td className="r num">{fmtUsd(m.ads, { decimals: 0 })}</td>
+                      <td className="r num">{fmtUsd(m.sponsors, { decimals: 0 })}</td>
+                      <td className="r num">{fmtUsd(m.merch, { decimals: 0 })}</td>
+                      <td className="r num">{fmtUsd(m.memberships, { decimals: 0 })}</td>
+                      <td className="r num font-semibold">{fmtUsd(m.ads + m.sponsors + m.merch + m.memberships, { decimals: 0 })}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {g.revenue === 'submitted' && (
+            <div className="mt-2.5 flex flex-wrap items-center gap-2">
+              <select className="field h-8 w-auto pr-8 text-[12.5px]" value={method} onChange={(e) => setMethod(e.target.value as typeof method)} aria-label="How the revenue was checked">
+                <option value="platform_access">I saw it on the platform’s own figures</option>
+                <option value="documents">I checked it against statements</option>
+                <option value="connected">It was pulled from the platform</option>
+              </select>
+              <button className="btn btn-ink btn-sm" disabled={busy} onClick={() => void run('revenue confirmed', () => api.verifyGate(o.id, { gate: 'revenue', verified: true, method, note: said }))}>
+                <Check size={13} /> Confirm the record
+              </button>
+              <button className="btn btn-sm" disabled={busy} onClick={() => void run('statements sent back', () => api.verifyGate(o.id, { gate: 'revenue', verified: false, note: said ?? 'The figures could not be confirmed.' }))}>
+                <X size={13} /> Send back
+              </button>
+            </div>
+          )}
+        </Gate>
+
+        <Gate title="3 · Agreement" outcome={g.agreement === 'signed' ? { tone: 'done', label: 'Signed' } : { tone: 'todo', label: 'Creator to do' }}>
+          {g.agreement === 'signed' ? (
+            <>
+              Signed by <span className="font-medium text-ink">{v.agreement.signedName}</span>
+              {v.agreement.signedAt ? ` on ${shortDateYear(v.agreement.signedAt)}` : ''}.{' '}
+              <button className="font-semibold underline underline-offset-2" onClick={() => setAgreement(true)}>
+                Read it
+              </button>
+            </>
+          ) : (
+            'Not signed yet.'
+          )}
+        </Gate>
+
+        <Gate title="4 · Collection" outcome={g.collection === 'authorized' ? { tone: 'done', label: 'Authorised' } : { tone: 'todo', label: 'Creator to do' }}>
+          {g.collection === 'authorized' && v.collection.method ? COLLECTION_METHOD[v.collection.method] : 'No collection arrangement yet.'}
+        </Gate>
+      </div>
+
+      <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-rule pt-3">
+        <input className="field h-9 min-w-[220px] flex-1 text-[13px]" placeholder="A note for the record (goes with the next thing you press)" maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} />
+        <button className="btn btn-sm" disabled={busy} onClick={() => void run('rejected', () => api.review(o.id, 'reject', said ?? 'Not approved by the operations desk.'))}>
+          <X size={14} /> Reject
+        </button>
+        <button
+          className="btn btn-ink btn-sm"
+          disabled={busy || !v.ready}
+          title={v.ready ? undefined : 'Every check has to pass first'}
+          onClick={() => void run('approved — the offering is open', () => api.review(o.id, 'approve', said ?? 'Approved by the operations desk.'))}
+        >
+          <Check size={14} /> Approve
+        </button>
+      </div>
+      <AgreementSheet offeringId={o.id} open={agreement} onClose={() => setAgreement(false)} />
     </div>
   )
 }
@@ -286,9 +433,11 @@ export function Ops() {
       <section className="mt-12">
         <SectionHead kicker={`${fmtInt(data.reviewQueue.length)} waiting`} title="Listing applications" />
         {data.reviewQueue.length === 0 ? (
-          <p className="py-5 text-[13.5px] text-ink-3">Nothing to review. Applications from the Creator Studio appear here.</p>
+          <p className="py-5 text-[13.5px] text-ink-3">
+            Nothing to review. Applications from the Creator Studio appear here; none can be approved until its channel, revenue, agreement and collection have all been checked.
+          </p>
         ) : (
-          data.reviewQueue.map((o) => <Review key={o.id} o={o} onDone={() => void qc.invalidateQueries({ queryKey: ['ops'] })} />)
+          data.reviewQueue.map((r) => <Review key={r.offering.id} item={r} onDone={() => void qc.invalidateQueries({ queryKey: ['ops'] })} />)
         )}
       </section>
 

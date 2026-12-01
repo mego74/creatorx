@@ -12,6 +12,7 @@ import { OrderTicket } from '@/components/OrderTicket'
 import { Delta, LiveDelta, LivePrice, Money } from '@/components/Price'
 import { Seal } from '@/components/Seal'
 import { Empty, ErrorNote, Line, PageSkeleton, RangeTabs, Sheet, Stamp, Stat, Tabs } from '@/components/ui'
+import { ChecksPanel } from '@/components/Verification'
 import { ApiFailure } from '@/lib/api'
 import { useQuote, useSimNow } from '@/lib/live'
 import { useCandles, useFundamentals, useNews, useSecurity, useToggleWatch } from '@/lib/queries'
@@ -307,6 +308,7 @@ function Contract({ sec }: { sec: SecurityDetail }) {
         }}
       />
       <div className="space-y-6 text-[14px] leading-relaxed">
+        <ChecksPanel v={sec.verification} offeringId={sec.offeringId} creatorName={sec.creator.name} />
         <div>
           <div className="kicker border-b-[1.5px] border-ink pb-2">What a share is</div>
           <ul className="mt-3 space-y-2.5 text-ink-2">
@@ -443,7 +445,13 @@ export function Security() {
               <h1 className="display mt-1.5 text-[38px] md:text-[52px]">{sec.creator.name}</h1>
             </div>
             <div className="flex shrink-0 flex-col items-end gap-2 pt-1">
-              {sec.creator.verified ? <Stamp tone="accent">Revenue verified</Stamp> : <Stamp tone="muted">Self-reported</Stamp>}
+              {sec.verification.simulated ? (
+                <Stamp tone="muted">Demo creator</Stamp>
+              ) : sec.verification.verified ? (
+                <Stamp tone="accent">Verified</Stamp>
+              ) : (
+                <Stamp tone="muted">Unverified</Stamp>
+              )}
               <button
                 className="btn btn-ghost btn-sm gap-1.5 px-2"
                 onClick={() => (user ? watch.mutate(!sec.watching) : openSignIn('Sign in to keep a watchlist'))}

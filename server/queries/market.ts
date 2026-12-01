@@ -16,6 +16,7 @@ import type {
 import { irr, type Source } from '../../shared/valuation'
 import { maybeOne, one, type Queryable, type Row } from '../db'
 import { getBook } from '../domain/orders'
+import { summarize, SUMMARY_COLUMNS } from '../domain/verification'
 import { fail } from '../errors'
 import type { ClockState } from '../lib/clock'
 
@@ -264,8 +265,10 @@ export async function loadDetail(q: Queryable, now: Date, ticker: string, viewer
   const extra = await one(
     q,
     `SELECT c.bio, c.platforms, o.id AS offering_id, o.use_of_funds, o.shares_subscribed * o.price_cents AS raised,
-            (SELECT COUNT(*) FROM positions p WHERE p.security_id = $1 AND p.quantity > 0) AS holders
-     FROM creators c LEFT JOIN offerings o ON o.security_id = $1 WHERE c.id = $2`,
+            (SELECT COUNT(*) FROM positions p WHERE p.security_id = $1 AND p.quantity > 0) AS holders,
+            ${SUMMARY_COLUMNS}
+     FROM creators c LEFT JOIN offerings o ON o.security_id = $1 LEFT JOIN verifications v ON v.offering_id = o.id
+     WHERE c.id = $2`,
     [sec.id, sec.creator_id],
   )
   const v = sec.valuation as StoredValuationView | null
@@ -298,6 +301,7 @@ export async function loadDetail(q: Queryable, now: Date, ticker: string, viewer
       : false,
     position: userId ? ((await loadPositions(q, userId, sec.ticker))[0] ?? null) : null,
     offeringId: extra.offering_id,
+    verification: summarize(extra),
   }
 }
 

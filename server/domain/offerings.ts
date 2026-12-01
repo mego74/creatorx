@@ -13,6 +13,7 @@ import { fail } from '../errors'
 import { newId } from '../ids'
 import { type Effects, type EngineCtx, isBot, notify, recordEvent } from './context'
 import { ACCT, ensureAccount, getBalance, postEntry } from './ledger'
+import { assertVerified } from './verification'
 
 export type OfferingStatus = 'in_review' | 'upcoming' | 'live' | 'funded' | 'failed' | 'rejected'
 
@@ -383,7 +384,10 @@ export async function setOfferingStatus(
   fx.marketChanged = true
 }
 
-/** Approve an application: the offering window starts now and the creator is marked verified. */
+/**
+ * Approve an application: the offering window starts now and the creator is
+ * marked verified. Refused unless every check on the application has passed.
+ */
 export async function approveOffering(
   tx: Tx,
   ctx: EngineCtx,
@@ -391,6 +395,7 @@ export async function approveOffering(
   fx: Effects,
   note?: string,
 ): Promise<void> {
+  await assertVerified(tx, offeringId)
   const now = ctx.clock.now()
   await tx.query(`UPDATE offerings SET opens_at = $2, closes_at = $3 WHERE id = $1 AND status = 'in_review'`, [
     offeringId,

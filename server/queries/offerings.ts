@@ -1,10 +1,11 @@
 /** Read models for the primary market and the creator studio. */
 import { addDays } from '../../shared/time'
-import type { OfferingView, StoredValuationView, StudioListing } from '../../shared/types'
+import type { OfferingView, ReviewItem, StoredValuationView, StudioListing } from '../../shared/types'
 import { irr, type Source } from '../../shared/valuation'
 import type { Queryable, Row } from '../db'
 import { ACCT, getBalance } from '../domain/ledger'
 import { MAX_INVESTOR_SHARE_BPS } from '../domain/offerings'
+import { applicantOf, loadVerification, summarize, SUMMARY_COLUMNS } from '../domain/verification'
 import { fail } from '../errors'
 import { creatorCard, type Viewer } from './market'
 
@@ -17,10 +18,12 @@ const SELECT = `
           WHERE x.offering_id = o.id AND x.status <> 'refunded') AS investors,
          COALESCE((SELECT SUM(x.shares) FROM subscriptions x
                    WHERE x.offering_id = o.id AND x.user_id = $1 AND x.status = 'committed'), 0)::bigint AS my_shares,
-         r.ads_cents, r.sponsors_cents, r.merch_cents, r.memberships_cents, r.subscribers
+         r.ads_cents, r.sponsors_cents, r.merch_cents, r.memberships_cents, r.subscribers,
+         ${SUMMARY_COLUMNS}
   FROM offerings o
   JOIN securities s ON s.id = o.security_id
   JOIN creators c ON c.id = s.creator_id
+  LEFT JOIN verifications v ON v.offering_id = o.id
   LEFT JOIN LATERAL (SELECT * FROM revenue_reports rr WHERE rr.creator_id = c.id ORDER BY rr.period DESC LIMIT 1) r ON TRUE`
 
 const ORDER = `
@@ -65,6 +68,7 @@ function toView(r: Row, userId: string | null, staff = false): OfferingView {
     // What a reviewer wrote is for the applicant and for staff.
     reviewNote: mine || staff ? r.review_note : null,
     mine,
+    verification: summarize(r),
   }
 }
 
@@ -92,9 +96,18 @@ export async function loadOffering(q: Queryable, id: string, viewer: Viewer): Pr
   return view
 }
 
-export async function loadReviewQueue(q: Queryable): Promise<OfferingView[]> {
-  const rows = await q.query(`${SELECT} WHERE o.status = 'in_review' ORDER BY o.created_at`, [null])
-  return rows.map((r) => toView(r, null, true))
+/** Applications waiting on staff, oldest first, each with everything a reviewer needs to decide it. */
+export async function loadReviewQueue(q: Queryable): Promise<ReviewItem[]> {
+  const rows = await q.query(`${SELECT} WHERE o.status = 'in_review' ORDER BY o.created_at, o.id`, [null])
+  const out: ReviewItem[] = []
+  for (const r of rows) {
+    out.push({
+      offering: toView(r, null, true),
+      verification: await loadVerification(q, r.id),
+      pitch: (await applicantOf(q, r.id)).pitch,
+    })
+  }
+  return out
 }
 
 /** Everything a creator has listed, with what it raised and what it has paid out. */
@@ -114,6 +127,7 @@ export async function loadStudioListings(q: Queryable, userId: string): Promise<
       : 0
     out.push({
       offering: toView(r, userId),
+      verification: await loadVerification(q, r.id),
       securityStatus: r.security_status,
       proceedsCents: proceeds.balanceCents,
       paidToInvestorsCents: r.total_distributed_cents,

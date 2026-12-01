@@ -8,6 +8,7 @@ import { Certificate, sourceList } from '@/components/Certificate'
 import { Bars, Legend, ScoreBars } from '@/components/charts'
 import { Seal } from '@/components/Seal'
 import { Empty, ErrorNote, Line, PageSkeleton, Stamp, Stat } from '@/components/ui'
+import { ChecksPanel } from '@/components/Verification'
 import { ApiFailure, newKey } from '@/lib/api'
 import { useSimNow } from '@/lib/live'
 import { useFundamentals, useOffering, usePortfolio, useSubscribe } from '@/lib/queries'
@@ -246,11 +247,8 @@ export function OfferingDetail() {
             <section>
               <div className="kicker border-b-[1.5px] border-ink pb-2">The creator</div>
               <p className="mt-3 text-[14px] leading-relaxed text-ink-2">{o.creator.bio}</p>
-              <div className="mt-4 flex flex-wrap items-center gap-3">
-                {o.creator.verified ? <Stamp tone="accent">Revenue verified</Stamp> : <Stamp tone="muted">Self-reported figures</Stamp>}
-                <span className="kicker">
-                  {o.creator.category} · {o.creator.handle}
-                </span>
+              <div className="kicker mt-4">
+                {o.creator.category} · {o.creator.handle}
               </div>
             </section>
             <section>
@@ -262,6 +260,10 @@ export function OfferingDetail() {
                 <Line label="To the creator if fully subscribed" value={fmtUsd(net)} strong />
               </div>
             </section>
+          </div>
+
+          <div className="enter mt-10" style={{ animationDelay: '180ms' }}>
+            <ChecksPanel v={o.verification} offeringId={o.id} creatorName={o.creator.name} />
           </div>
 
           <section className="enter mt-10" style={{ animationDelay: '200ms' }}>

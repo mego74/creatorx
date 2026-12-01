@@ -8,6 +8,7 @@ import { designOffering, MODEL, normalizeMix, SOURCE_LABEL, SOURCES, type Offeri
 import { Bars, Legend } from '@/components/charts'
 import { Seal } from '@/components/Seal'
 import { Line, SectionHead, Stamp } from '@/components/ui'
+import { CreatorChecks } from '@/components/Verification'
 import { simNow } from '@/lib/live'
 import { useApply, useStudio } from '@/lib/queries'
 import { useSession } from '@/lib/session'
@@ -62,7 +63,7 @@ function Field({ label, children, hint }: { label: string; children: ReactNode; 
   )
 }
 
-const STEPS = ['In review', 'Offering open', 'Funded', 'Trading'] as const
+const STEPS = ['Checks', 'Offering open', 'Funded', 'Trading'] as const
 
 function ListingCard({ l }: { l: StudioListing }) {
   const o = l.offering
@@ -102,11 +103,20 @@ function ListingCard({ l }: { l: StudioListing }) {
 
       {(o.status === 'live' || o.status === 'funded' || o.status === 'failed') && <OfferingProgress o={o} className="mt-5" />}
       {o.status === 'in_review' && (
-        <p className="mt-4 text-[13.5px] leading-relaxed text-ink-2">
-          Your application is in review. In this demo that takes about one market day, after which the offering opens for {fmtInt(21)} days. The model values a share at{' '}
-          <span className="num text-ink">{o.fairValueCents ? fmtUsd(o.fairValueCents) : '—'}</span> against your offer price of{' '}
-          <span className="num text-ink">{fmtUsd(o.priceCents)}</span>.
-        </p>
+        <>
+          <p className="mt-4 text-[13.5px] leading-relaxed text-ink-2">
+            Nothing reaches investors until four checks have passed. Then the offering opens for {fmtInt(21)} days.{' '}
+            {o.fairValueCents ? (
+              <>
+                The model values a share at <span className="num text-ink">{fmtUsd(o.fairValueCents)}</span> against your offer price of{' '}
+                <span className="num text-ink">{fmtUsd(o.priceCents)}</span>.
+              </>
+            ) : (
+              <>The model will value a share once your revenue is confirmed; your offer price is <span className="num text-ink">{fmtUsd(o.priceCents)}</span>.</>
+            )}
+          </p>
+          <CreatorChecks l={l} />
+        </>
       )}
       {o.reviewNote && failed && <p className="mt-3 text-[13px] text-ink-2">{o.reviewNote}</p>}
 
@@ -412,7 +422,16 @@ export function Studio() {
           </Field>
           <div className="grid grid-cols-[1fr_120px] gap-4">
             <Field label="Handle">
-              <input className="field" required minLength={2} maxLength={40} placeholder="@yourname" value={form.handle} onChange={(e) => setForm({ ...form, handle: e.target.value })} />
+              <input
+                className="field"
+                required
+                pattern="@?[A-Za-z0-9._\-]{3,30}"
+                title="Your YouTube handle: 3 to 30 letters, numbers, dots, dashes or underscores"
+                maxLength={31}
+                placeholder="@yourname"
+                value={form.handle}
+                onChange={(e) => setForm({ ...form, handle: e.target.value.replace(/\s/g, '') })}
+              />
             </Field>
             <Field label="Ticker">
               <input
@@ -452,7 +471,8 @@ export function Studio() {
               You are applying to offer <strong className="font-semibold text-ink">{share}%</strong> of{' '}
               {calc.eligible.length === 4 ? 'all revenue' : calc.eligible.map((s) => SOURCE_LABEL[s].toLowerCase()).join(', ') || '—'} for{' '}
               <strong className="font-semibold text-ink">{term} months</strong>, raising <strong className="num font-semibold text-ink">{fmtUsd(calc.raiseCents, { decimals: 0 })}</strong>.
-              In this demo your figures are taken on trust and marked “self-reported”; a real listing would verify them against your platforms and bank.
+              Applying is the start, not the listing: before anything reaches investors you prove the channel is yours, back up twelve months of revenue, sign the agreement and
+              authorise collection, and a reviewer confirms it.
             </p>
             <button className="btn btn-ink btn-lg" disabled={apply.isPending || !usable}>
               {!user ? 'Get an account to apply' : apply.isPending ? 'Submitting…' : 'Submit for review'}

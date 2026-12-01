@@ -18,6 +18,7 @@ import { closeMonth, dueOfferings, getState, openDay, setState, snapshotPortfoli
 import { MarketSim } from '../server/sim/market'
 import { SimClock } from '../server/lib/clock'
 import { addDays, dayKey, dayStart } from '../shared/time'
+import { passSimulatedChecks } from './helpers'
 
 /**
  * The market calendar against a freshly seeded world: what a month-end close
@@ -373,7 +374,7 @@ describe('news', () => {
           raiseCents: 5_000_000,
           useOfFunds: 'A second camera and a year of workshop rent.',
         },
-        SEED,
+        { worldSeed: SEED, simulated: true },
         fx,
       ),
     )
@@ -400,7 +401,10 @@ describe('news', () => {
     expect(await stored()).toBe(0)
 
     // Once the offering is approved the creator is public, and the same kind of month makes the news.
-    await p.ex.exec((tx, fx) => approveOffering(tx, p.ex.ctx, applied.offeringId, fx))
+    await p.ex.exec(async (tx, fx) => {
+      await passSimulatedChecks(tx, p.ex.ctx, { offeringId: applied.offeringId, owner: owner.id })
+      await approveOffering(tx, p.ex.ctx, applied.offeringId, fx)
+    })
     await justUnder(249_000)
     const january = new Effects()
     await p.db.tx((tx) => closeMonth(tx, p.ex.ctx, '2027-01', SEED, january))

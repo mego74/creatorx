@@ -1,5 +1,6 @@
 import type {
   ActivityItem,
+  AgreementView,
   AuditEntry,
   BookView,
   Candle,
@@ -22,9 +23,12 @@ import type {
   ReconcileCheck,
   SecurityDetail,
   SessionInfo,
+  RevenueMethod,
   Side,
+  StatementFigures,
   StudioApplication,
   StudioView,
+  VerificationView,
   WalletView,
 } from '@shared/types'
 
@@ -127,6 +131,16 @@ export const api = {
 
   studio: () => get<StudioView>('/api/studio'),
   apply: (application: StudioApplication) => post<{ offeringId: string; ticker: string }>('/api/studio/apply', application),
+  agreement: (offeringId: string) => get<AgreementView>(`/api/offerings/${offeringId}/agreement`),
+  claimChannel: (offeringId: string) => post<VerificationView>(`/api/studio/listings/${offeringId}/channel`),
+  submitRevenue: (
+    offeringId: string,
+    input: { evidence: string; statements?: StatementFigures[]; monthlyViews?: number; uploadsPerMonth?: number },
+  ) => post<VerificationView>(`/api/studio/listings/${offeringId}/revenue`, input),
+  signAgreement: (offeringId: string, name: string) =>
+    post<VerificationView>(`/api/studio/listings/${offeringId}/agreement`, { name, accept: true }),
+  authorizeCollection: (offeringId: string, method: 'payout_routing' | 'direct_debit') =>
+    post<VerificationView>(`/api/studio/listings/${offeringId}/collection`, { method }),
 
   ops: () => get<OpsOverview>('/api/ops/overview'),
   journal: (kind?: string) => get<JournalEntryView[]>(`/api/ops/journal${kind ? `?kind=${kind}` : ''}`),
@@ -135,4 +149,8 @@ export const api = {
   setClock: (input: { paused?: boolean; secondsPerDay?: number }) => post<ClockState>('/api/ops/clock', input),
   review: (id: string, decision: 'approve' | 'reject', note?: string) =>
     post<OpsOverview>(`/api/ops/offerings/${id}/review`, { decision, note }),
+  verifyGate: (
+    id: string,
+    input: { gate: 'channel' | 'revenue'; verified: boolean; method?: Exclude<RevenueMethod, 'demo'>; note?: string },
+  ) => post<OpsOverview>(`/api/ops/offerings/${id}/verify`, input),
 }

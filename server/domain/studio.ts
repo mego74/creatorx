@@ -1,10 +1,13 @@
 /**
  * The supply side: a creator applies to list a slice of their future revenue.
  *
- * In production this is where identity checks, platform connections and
- * bank-feed verification plug in. In the demo the creator's figures are
- * self-reported, a plausible track record is generated around them, and the
- * application waits in a review queue before its offering opens.
+ * An application is a pitch, not a fact. It opens a set of checks (see
+ * verification.ts) and nothing reaches investors until they have passed.
+ *
+ * In the simulated market the creator is invented too, so a plausible track
+ * record is generated around the pitch and a model plays out their future. In
+ * a real market nothing is invented: the track record is the statements the
+ * creator submits and staff confirm.
  */
 import { hashString, Rng } from '../../shared/prng'
 import { addMonths, DAY_MS, periodKey } from '../../shared/time'
@@ -19,6 +22,7 @@ import { type Effects, type EngineCtx, notify } from './context'
 import { recordRevenueReport } from './distributions'
 import { createListing, MIN_FILL_BPS, OFFERING_DAYS } from './offerings'
 import { refreshValuation } from './valuations'
+import { startVerification } from './verification'
 
 export const STUDIO_LIMITS = {
   minMonthlyRevenueCents: 50_000,
@@ -41,14 +45,21 @@ const slugify = (s: string) =>
     .replace(/^-+|-+$/g, '')
     .slice(0, 48) || 'creator'
 
+export interface ApplyOptions {
+  worldSeed: number
+  /** The market around this creator is the demo's invented one. */
+  simulated: boolean
+}
+
 export async function applyToList(
   tx: Tx,
   ctx: EngineCtx,
   userId: string,
   app: StudioApplication,
-  worldSeed: number,
+  opts: ApplyOptions,
   fx: Effects,
 ): Promise<{ offeringId: string; ticker: string }> {
+  const { worldSeed } = opts
   const L = STUDIO_LIMITS
   const ticker = app.ticker.trim().toUpperCase()
   if (!(CATEGORIES as readonly string[]).includes(app.category)) throw fail.invalid('Pick a category from the list.')
@@ -85,87 +96,101 @@ export async function applyToList(
   let slug = slugify(app.name)
   if (await maybeOne(tx, 'SELECT 1 FROM creators WHERE slug = $1', [slug])) slug = `${slug}-${newId('x', 3).slice(2)}`
 
-  // The model behind this creator's future. What actually happens will differ from the pitch.
   const now = ctx.clock.now()
   const period = periodKey(now)
-  const rng = new Rng(`${worldSeed}:${slug}`)
-  const stated = app.growthAnnualBps / 10_000
-  const sim: SimParams = {
-    baseRevenueCents: app.monthlyRevenueCents / Math.pow(1 + Math.max(-0.5, stated), 1),
-    growthAnnual: stated,
-    growthHalfLifeMonths: 24,
-    terminalGrowth: 0.04,
-    volatility: 0.12,
-    seasonality: 0.9,
-    mix,
-    viralProb: 0.03,
-    slumpProb: 0.03,
-    subscribers: Math.max(100, Math.round(app.subscribers / Math.pow(1 + Math.max(-0.5, stated) * 0.8, 1))),
-    engagementBps: Math.round(rng.range(380, 720)),
-    uploadsPerMonth: Math.round(rng.range(4, 12)),
-    uploadJitter: rng.range(0.08, 0.3),
-  }
-
-  // A twelve-month track record that ends at the revenue the creator reported.
-  let state = initialState(sim)
-  const months = []
-  for (let i = L.historyMonths; i >= 1; i--) {
-    const p = addMonths(period, -i)
-    // The record is drawn calmer than the future will be, so the model's read of it matches what the creator was shown.
-    const m = simulateMonth({ ...sim, volatility: sim.volatility * 0.45, viralProb: 0, slumpProb: 0 }, state, p, `${worldSeed}:${slug}`, app.name)
-    state = m.state
-    months.push({ period: p, m })
-  }
-  const recent = months.slice(-3)
-  const recentAvg =
-    recent.reduce(
-      (a, { period: p, m }) =>
-        a + (m.adsCents + m.sponsorsCents + m.merchCents + m.membershipsCents) / seasonalFactor(monthIndex(p), mix),
-      0,
-    ) / recent.length
-  const lastSeason = seasonalFactor(monthIndex(addMonths(period, -1)), mix)
-  const scale = recentAvg > 0 ? app.monthlyRevenueCents / lastSeason / recentAvg : 1
-  const subsScale = state.subscribers > 0 ? app.subscribers / state.subscribers : 1
-
   const creatorId = newId('crt')
-  await tx.query(
-    `INSERT INTO creators (id, slug, name, handle, category, tagline, bio, hue, platforms, verified, owner_user_id,
-                           sim_params, sim_state)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, FALSE, $10, $11::jsonb, $12::jsonb)`,
-    [
-      creatorId,
-      slug,
-      app.name.trim(),
-      app.handle.trim().startsWith('@') ? app.handle.trim() : `@${app.handle.trim()}`,
-      app.category,
-      app.tagline.trim(),
-      app.bio.trim(),
-      hashString(slug) % 360,
-      JSON.stringify([{ platform: 'YouTube', share: 1 }]),
-      userId,
-      // Reality is usually a little less rosy than the pitch.
-      JSON.stringify({ ...sim, growthAnnual: stated * rng.range(0.55, 1.0) }),
-      JSON.stringify({ ...state, level: state.level * scale, subscribers: Math.round(state.subscribers * subsScale) }),
-    ],
-  )
-  for (const { period: p, m } of months) {
-    await recordRevenueReport(
-      tx,
-      ctx,
-      {
+  const insertCreator = (source: 'simulated' | 'statements', simParams: object, simState: object) =>
+    tx.query(
+      `INSERT INTO creators (id, slug, name, handle, category, tagline, bio, hue, platforms, verified, owner_user_id,
+                             revenue_source, sim_params, sim_state)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, FALSE, $10, $11, $12::jsonb, $13::jsonb)`,
+      [
         creatorId,
-        period: p,
-        adsCents: Math.round(m.adsCents * scale),
-        sponsorsCents: Math.round(m.sponsorsCents * scale),
-        merchCents: Math.round(m.merchCents * scale),
-        membershipsCents: Math.round(m.membershipsCents * scale),
-        subscribers: Math.round(m.subscribers * subsScale),
-        views: Math.round(m.views * subsScale),
-        engagementBps: m.engagementBps,
-        uploads: m.uploads,
-      },
-      { collect: false },
+        slug,
+        app.name.trim(),
+        `@${app.handle.trim().replace(/^@/, '')}`,
+        app.category,
+        app.tagline.trim(),
+        app.bio.trim(),
+        hashString(slug) % 360,
+        JSON.stringify([{ platform: 'YouTube', share: 1 }]),
+        userId,
+        source,
+        JSON.stringify(simParams),
+        JSON.stringify(simState),
+      ],
     )
+
+  if (!opts.simulated) {
+    // A real creator: nothing about them is invented. Their track record will be the statements
+    // they submit and staff confirm, and so will every month after listing.
+    await insertCreator('statements', {}, {})
+  } else {
+    // The model behind this invented creator's future. What actually happens will differ from the pitch.
+    const rng = new Rng(`${worldSeed}:${slug}`)
+    const stated = app.growthAnnualBps / 10_000
+    const sim: SimParams = {
+      baseRevenueCents: app.monthlyRevenueCents / Math.pow(1 + Math.max(-0.5, stated), 1),
+      growthAnnual: stated,
+      growthHalfLifeMonths: 24,
+      terminalGrowth: 0.04,
+      volatility: 0.12,
+      seasonality: 0.9,
+      mix,
+      viralProb: 0.03,
+      slumpProb: 0.03,
+      subscribers: Math.max(100, Math.round(app.subscribers / Math.pow(1 + Math.max(-0.5, stated) * 0.8, 1))),
+      engagementBps: Math.round(rng.range(380, 720)),
+      uploadsPerMonth: Math.round(rng.range(4, 12)),
+      uploadJitter: rng.range(0.08, 0.3),
+    }
+
+    // A twelve-month track record that ends at the revenue in the pitch.
+    let state = initialState(sim)
+    const months = []
+    for (let i = L.historyMonths; i >= 1; i--) {
+      const p = addMonths(period, -i)
+      // The record is drawn calmer than the future will be, so the model's read of it matches what the creator was shown.
+      const m = simulateMonth({ ...sim, volatility: sim.volatility * 0.45, viralProb: 0, slumpProb: 0 }, state, p, `${worldSeed}:${slug}`, app.name)
+      state = m.state
+      months.push({ period: p, m })
+    }
+    const recent = months.slice(-3)
+    const recentAvg =
+      recent.reduce(
+        (a, { period: p, m }) =>
+          a + (m.adsCents + m.sponsorsCents + m.merchCents + m.membershipsCents) / seasonalFactor(monthIndex(p), mix),
+        0,
+      ) / recent.length
+    const lastSeason = seasonalFactor(monthIndex(addMonths(period, -1)), mix)
+    const scale = recentAvg > 0 ? app.monthlyRevenueCents / lastSeason / recentAvg : 1
+    const subsScale = state.subscribers > 0 ? app.subscribers / state.subscribers : 1
+
+    await insertCreator(
+      'simulated',
+      // Reality is usually a little less rosy than the pitch.
+      { ...sim, growthAnnual: stated * rng.range(0.55, 1.0) },
+      { ...state, level: state.level * scale, subscribers: Math.round(state.subscribers * subsScale) },
+    )
+    for (const { period: p, m } of months) {
+      await recordRevenueReport(
+        tx,
+        ctx,
+        {
+          creatorId,
+          period: p,
+          adsCents: Math.round(m.adsCents * scale),
+          sponsorsCents: Math.round(m.sponsorsCents * scale),
+          merchCents: Math.round(m.merchCents * scale),
+          membershipsCents: Math.round(m.membershipsCents * scale),
+          subscribers: Math.round(m.subscribers * subsScale),
+          views: Math.round(m.views * subsScale),
+          engagementBps: m.engagementBps,
+          uploads: m.uploads,
+        },
+        { collect: false },
+      )
+    }
   }
 
   // Shares are sized so the offer price lands near $10.
@@ -186,13 +211,18 @@ export async function applyToList(
     useOfFunds: app.useOfFunds.trim(),
     status: 'in_review',
   })
+  await startVerification(tx, ctx, offeringId, creatorId, {
+    monthlyRevenueCents: app.monthlyRevenueCents,
+    growthAnnualBps: app.growthAnnualBps,
+    subscribers: app.subscribers,
+  })
   await refreshValuation(tx, securityId)
 
   await notify(tx, fx, {
     userId,
     type: 'application',
     title: `${ticker} application received`,
-    body: 'Your listing is in review. You will be told as soon as the offering opens.',
+    body: 'Four checks stand between it and investors: your channel, your revenue, the agreement and collection. Start in the Studio.',
     data: { ticker, offeringId },
     simTime: now,
   })

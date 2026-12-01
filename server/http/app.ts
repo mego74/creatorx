@@ -7,6 +7,7 @@ import { streamSSE } from 'hono/streaming'
 import { z } from 'zod'
 import { dayKey } from '../../shared/time'
 import type {
+  AgreementView,
   ApiError,
   Me,
   OrderPreview,
@@ -17,10 +18,22 @@ import type {
 } from '../../shared/types'
 import { CATEGORIES } from '../../shared/types'
 import { SOURCES } from '../../shared/valuation'
+import { notify } from '../domain/context'
 import { approveOffering, setOfferingStatus, subscribe } from '../domain/offerings'
 import { cancelOrder, placeOrder, previewOrder } from '../domain/orders'
 import { applyToList } from '../domain/studio'
 import { createUser, depositPaper, type User } from '../domain/users'
+import {
+  agreementFor,
+  applicantOf,
+  authorizeCollection,
+  claimChannel,
+  decideChannel,
+  decideRevenue,
+  loadVerification,
+  signAgreement,
+  submitRevenue,
+} from '../domain/verification'
 import { maybeOne } from '../db'
 import { DomainError, fail } from '../errors'
 import { log } from '../logger'
@@ -114,6 +127,31 @@ const schemas = {
     termMonths: z.number().int(),
     raiseCents: z.number().int().positive(),
     useOfFunds: z.string().trim().min(10).max(400),
+  }),
+  revenue: z.object({
+    evidence: z.string().max(600).default(''),
+    statements: z
+      .array(
+        z.object({
+          period: z.string().regex(/^\d{4}-\d{2}$/),
+          ads: z.number().int().min(0),
+          sponsors: z.number().int().min(0),
+          merch: z.number().int().min(0),
+          memberships: z.number().int().min(0),
+        }),
+      )
+      .max(36)
+      .optional(),
+    monthlyViews: z.number().int().min(0).max(100_000_000_000).optional(),
+    uploadsPerMonth: z.number().int().min(0).max(10_000).optional(),
+  }),
+  signature: z.object({ name: z.string().max(120), accept: z.boolean() }),
+  collection: z.object({ method: z.enum(['payout_routing', 'direct_debit']) }),
+  verify: z.object({
+    gate: z.enum(['channel', 'revenue']),
+    verified: z.boolean(),
+    method: z.enum(['platform_access', 'documents', 'connected']).optional(),
+    note: z.string().trim().max(400).optional(),
   }),
   clock: z.object({
     paused: z.boolean().optional(),
@@ -465,6 +503,15 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
   app.get('/api/offerings', async (c) => c.json(await loadOfferings(db, now(), c.get('user')?.id ?? null)))
   app.get('/api/offerings/:id', async (c) => c.json(await loadOffering(db, c.req.param('id'), c.get('user'))))
 
+  app.get('/api/offerings/:id/agreement', async (c) => {
+    // Whoever may see the offering may read its agreement; who signed it is for the creator and staff.
+    const viewer = c.get('user')
+    const offering = await loadOffering(db, c.req.param('id'), viewer)
+    const { signedName, ...agreement } = await agreementFor(db, offering.id)
+    const insider = offering.mine || viewer?.role === 'admin'
+    return c.json<AgreementView>(insider ? { ...agreement, signedName } : agreement)
+  })
+
   app.post('/api/offerings/:id/subscribe', requireUser, async (c) => {
     const user = me(c)
     limiter.check(`subscribe:${user.id}`, 30, 60_000)
@@ -538,12 +585,38 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
     limiter.check(`apply:${user.id}`, 6, 60_000)
     const input = await body(c, schemas.application)
     const result = await ex.exec(async (tx, fx) => {
-      const created = await applyToList(tx, ex.ctx, user.id, input, config.sim.seed, fx)
+      const created = await applyToList(tx, ex.ctx, user.id, input, { worldSeed: config.sim.seed, simulated: config.sim.enabled }, fx)
       await audit(tx, user.id, 'studio.apply', { type: 'offering', id: created.offeringId }, { ticker: created.ticker })
       return created
     })
     return c.json(result)
   })
+
+  // The creator's side of the four checks. Each answers with the application's checks as they now stand.
+  const studioStep = <T extends z.ZodType>(
+    name: 'channel' | 'revenue' | 'agreement' | 'collection',
+    schema: T,
+    run: (tx: Parameters<Parameters<typeof ex.exec>[0]>[0], id: string, user: User, input: z.infer<T>, c: C) => Promise<void>,
+  ) =>
+    app.post(`/api/studio/listings/:id/${name}`, requireUser, async (c) => {
+      const user = me(c)
+      limiter.check(`checks:${user.id}`, 40, 60_000)
+      const input = await body(c, schema)
+      const id = c.req.param('id')
+      await ex.exec(async (tx, fx) => {
+        await run(tx, id, user, input, c)
+        await audit(tx, user.id, `studio.${name}`, { type: 'offering', id })
+        fx.users.add(user.id)
+      })
+      return c.json(await loadVerification(db, id))
+    })
+
+  studioStep('channel', z.object({}), (tx, id, user) => claimChannel(tx, ex.ctx, id, user.id))
+  studioStep('revenue', schemas.revenue, (tx, id, user, input) => submitRevenue(tx, ex.ctx, id, user.id, input))
+  studioStep('agreement', schemas.signature, (tx, id, user, input, c) =>
+    signAgreement(tx, ex.ctx, id, user.id, { name: input.name, accept: input.accept, ip: c.get('ip') }),
+  )
+  studioStep('collection', schemas.collection, (tx, id, user, input) => authorizeCollection(tx, ex.ctx, id, user.id, input.method))
 
   // ----------------------------------------------------------------- ops ----
   app.get('/api/ops/overview', requireAdmin, async (c) => c.json(await loadOpsOverview(p)))
@@ -562,6 +635,35 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
     if (input.paused !== undefined) p.setPaused(input.paused)
     await audit(db, me(c).id, 'ops.clock', undefined, input)
     return c.json(p.clock.state())
+  })
+
+  // Staff's side of the checks: the two things only staff can vouch for.
+  app.post('/api/ops/offerings/:id/verify', requireAdmin, async (c) => {
+    const input = await body(c, schemas.verify)
+    const id = c.req.param('id')
+    const staff = me(c)
+    await ex.exec(async (tx, fx) => {
+      const applicant = await applicantOf(tx, id)
+      if (input.gate === 'channel') {
+        await decideChannel(tx, ex.ctx, id, staff.id, { verified: input.verified, method: 'staff', note: input.note })
+      } else {
+        if (input.verified && !input.method) throw fail.invalid('Say how the revenue was checked.')
+        await decideRevenue(tx, ex.ctx, id, staff.id, { verified: input.verified, method: input.method ?? 'documents', note: input.note })
+      }
+      const what = input.gate === 'channel' ? 'channel' : 'revenue'
+      if (applicant.userId) {
+        await notify(tx, fx, {
+          userId: applicant.userId,
+          type: 'verification',
+          title: input.verified ? `${applicant.ticker}: your ${what} is confirmed` : `${applicant.ticker}: your ${what} needs another look`,
+          body: input.note ?? (input.verified ? 'One step closer to opening your offering.' : 'See the note in the Studio and send it again.'),
+          data: { ticker: applicant.ticker, offeringId: id },
+          simTime: now(),
+        })
+      }
+      await audit(tx, staff.id, `ops.${what}_${input.verified ? 'confirmed' : 'refused'}`, { type: 'offering', id }, { method: input.method ?? null, note: input.note ?? null })
+    })
+    return c.json(await loadOpsOverview(p))
   })
 
   app.post('/api/ops/offerings/:id/review', requireAdmin, async (c) => {

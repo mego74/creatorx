@@ -14,13 +14,14 @@
 import { addDays, DAY_MS, dayKey, dayStart, periodOfDay } from '../../shared/time'
 import type { Config } from '../config'
 import type { EngineCtx } from '../domain/context'
-import { approveOffering, setOfferingStatus, settleOffering } from '../domain/offerings'
+import { setOfferingStatus, settleOffering } from '../domain/offerings'
 import { reconcileAndRecord, type ReconcileResult } from '../domain/reconcile'
 import type { Exchange } from '../exchange'
 import type { SimClock } from '../lib/clock'
 import { log } from '../logger'
 import { closeMonth, dueOfferings, getState, type MonthClose, openDay, setState, snapshotPortfolios } from './calendar'
 import type { MarketSim } from './market'
+import { demoReview } from './reviewer'
 
 const TICK_MS = 1000
 /** A gap this long between ticks means the process was not running (suspended laptop, frozen VM). */
@@ -168,16 +169,8 @@ export class Scheduler {
         const outcome = await settleOffering(tx, ctx, id, fx)
         log.info('offering settled', { id, outcome, day })
       }
-      if (this.config.demoMode) {
-        // In the demo a new application is reviewed automatically after a market day.
-        const pending = await tx.query<{ id: string }>(
-          `SELECT id FROM offerings WHERE status = 'in_review' AND opens_at <= $1`,
-          [asOf],
-        )
-        for (const { id } of pending) {
-          await approveOffering(tx, ctx, id, fx, 'Approved by automated demo review.')
-        }
-      }
+      // The demo has no staff: an automated reviewer stands in for them, for invented creators only.
+      if (this.config.demoMode) await demoReview(tx, ctx, fx)
       if (this.sim) await this.sim.persist(tx)
       await setState(tx, 'calendar', { lastDay: day })
       await setState(tx, 'clock', { simTime: this.clock.now().toISOString() })
