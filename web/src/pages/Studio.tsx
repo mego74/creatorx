@@ -168,7 +168,7 @@ export function Studio() {
   const [raise, setRaise] = useState<string | null>(null)
 
   // ------------------------------------------------------ the application
-  const [form, setForm] = useState({ name: '', handle: '', category: 'Tech', tagline: '', bio: '', subscribers: '', ticker: '', useOfFunds: '' })
+  const [form, setForm] = useState({ name: '', handle: '', category: 'Tech', tagline: '', bio: '', subscribers: '', ticker: '', useOfFunds: '', inviteCode: '' })
   const [error, setError] = useState<string | null>(null)
 
   const calc = useMemo(() => {
@@ -227,10 +227,11 @@ export function Studio() {
       termMonths: term,
       raiseCents: calc.raiseCents,
       useOfFunds: form.useOfFunds,
+      inviteCode: form.inviteCode.trim() || undefined,
     }
     apply.mutate(application, {
       onSuccess: () => {
-        setForm({ name: '', handle: '', category: 'Tech', tagline: '', bio: '', subscribers: '', ticker: '', useOfFunds: '' })
+        setForm({ name: '', handle: '', category: 'Tech', tagline: '', bio: '', subscribers: '', ticker: '', useOfFunds: '', inviteCode: '' })
         setTimeout(() => listingsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 200)
       },
       onError: (err) => setError(err instanceof Error ? err.message : 'The application was not submitted.'),
@@ -462,6 +463,21 @@ export function Studio() {
           <Field label="What the money is for">
             <input className="field" required minLength={10} maxLength={400} value={form.useOfFunds} onChange={(e) => setForm({ ...form, useOfFunds: e.target.value })} />
           </Field>
+          <div className="md:col-span-2">
+            <Field
+              label={session.inviteOnly ? 'Invitation code' : 'Invitation code · if you were given one'}
+              hint={session.inviteOnly ? 'CreatorX is listing creators by invitation for now. Use the code our team gave you.' : undefined}
+            >
+              <input
+                className="field num uppercase md:max-w-xs"
+                required={session.inviteOnly}
+                maxLength={20}
+                placeholder="CX-XXXX-XXXX"
+                value={form.inviteCode}
+                onChange={(e) => setForm({ ...form, inviteCode: e.target.value.toUpperCase() })}
+              />
+            </Field>
+          </div>
           <div className="md:col-span-2">
             <Field label="About you, for investors">
               <textarea className="field" rows={3} required minLength={10} maxLength={600} value={form.bio} onChange={(e) => setForm({ ...form, bio: e.target.value })} />

@@ -21,15 +21,15 @@ INSERT INTO verifications (offering_id, creator_id, applied_at, channel_code,
 SELECT o.id, s.creator_id, COALESCE(o.opens_at, o.created_at), 'creatorx-' || substr(md5(o.id), 1, 10),
        CASE WHEN o.status IN ('in_review', 'rejected') THEN 'pending' ELSE 'verified' END,
        CASE WHEN o.status IN ('in_review', 'rejected') THEN NULL ELSE 'demo' END,
-       CASE WHEN o.status IN ('in_review', 'rejected') THEN NULL ELSE o.created_at END,
+       CASE WHEN o.status IN ('in_review', 'rejected') THEN NULL ELSE COALESCE(o.opens_at, o.created_at) END,
        CASE WHEN o.status IN ('in_review', 'rejected') THEN 'pending' ELSE 'verified' END,
        CASE WHEN o.status IN ('in_review', 'rejected') THEN NULL ELSE 'demo' END,
-       CASE WHEN o.status IN ('in_review', 'rejected') THEN NULL ELSE o.created_at END,
+       CASE WHEN o.status IN ('in_review', 'rejected') THEN NULL ELSE COALESCE(o.opens_at, o.created_at) END,
        CASE WHEN o.status IN ('in_review', 'rejected') THEN 'pending' ELSE 'signed' END,
-       CASE WHEN o.status IN ('in_review', 'rejected') THEN NULL ELSE o.created_at END,
+       CASE WHEN o.status IN ('in_review', 'rejected') THEN NULL ELSE COALESCE(o.opens_at, o.created_at) END,
        CASE WHEN o.status IN ('in_review', 'rejected') THEN 'pending' ELSE 'authorized' END,
        CASE WHEN o.status IN ('in_review', 'rejected') THEN NULL ELSE 'demo' END,
-       CASE WHEN o.status IN ('in_review', 'rejected') THEN NULL ELSE o.created_at END
+       CASE WHEN o.status IN ('in_review', 'rejected') THEN NULL ELSE COALESCE(o.opens_at, o.created_at) END
 FROM offerings o JOIN securities s ON s.id = o.security_id
 WHERE NOT EXISTS (SELECT 1 FROM verifications v WHERE v.offering_id = o.id)`
 
@@ -478,6 +478,16 @@ ALTER TABLE creators ADD COLUMN revenue_source TEXT NOT NULL DEFAULT 'simulated'
 
 -- Offerings that existed before these checks did belong to the simulated market.
 ${SIMULATED_CHECKS_SQL};
+`,
+  },
+  {
+    id: '003_simulated_check_dates',
+    sql: /* sql */ `
+-- Simulated checks are dated from when their offering opened (market time), not from when the row was written.
+UPDATE verifications v
+SET channel_at = x.at, revenue_at = x.at, agreement_at = x.at, collection_at = x.at
+FROM (SELECT o.id, COALESCE(o.opens_at, o.created_at) AS at FROM offerings o) x
+WHERE x.id = v.offering_id AND v.channel_method = 'demo' AND v.revenue_method = 'demo' AND v.collection_method = 'demo';
 `,
   },
 ]

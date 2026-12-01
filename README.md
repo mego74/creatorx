@@ -66,16 +66,34 @@ Because the contract ends, a share **amortises**: its price drifts toward zero a
 - **One writer.** Every state-changing command goes through `Exchange.exec`: serialised, one transaction, all-or-nothing. Each command also takes a database-wide lock, so this does not depend on there being only one server process. Clients are told about a change only after it commits.
 - **Reservations, not hope.** A buy order holds cash for its worst case; a sell order reserves its shares. A fill releases exactly what it spends. The taker fee is charged on the running order total so per-fill rounding cannot compound.
 - **Retries are safe.** Orders, subscriptions and deposits carry an idempotency key; sending one twice does it once.
+- **Nothing lists unchecked.** An application is a pitch, not a fact. Before its offering can open, the channel is proven to be the applicant's, twelve months of revenue are confirmed by staff, the agreement is signed and collection is authorised; approval is refused until all four have passed.
 - **Trust, then verify.** A reconciler re-derives every balance from the journal and checks twelve invariants (ledger nets to zero, holds match open orders, shares are conserved, escrow matches subscriptions, payouts equal their pool, fills match the tape, …). It runs on a schedule, on demand from the ops console, and after every test — including a property test that throws random order flow at the engine.
 
 **The simulated market** is confined to `server/sim`. Creators' monthly revenue comes from a seeded stochastic model. A market maker quotes each security around its model value and a crowd of bots trades and subscribes to offerings. The bots have no privileges: they are ordinary accounts placing ordinary orders, so every print is a real match and the books reconcile with them included. History is not inserted as finished rows; the seeder replays two years through the real offering, trading and payout code.
+
+## Listing a creator
+
+| Check | The creator | Staff |
+|---|---|---|
+| **Channel** | Puts a one-off code in their channel description | Sees it there and confirms |
+| **Revenue** | States twelve months by source and says where the proof is | Confirms it at source (viewer access to the platform's own figures, or statements). Automatic red flags: below the pitch, sudden jumps, gaps, growth the record does not support, revenue out of proportion to the audience |
+| **Agreement** | Reads and signs the revenue-share agreement, written from the exact terms | The signed words are kept with a SHA-256 fingerprint; investors can read them |
+| **Collection** | Authorises collection at source (payout routing or direct debit) | A recorded mandate on paper money |
+
+- **Approval** is by staff, in the Operations desk, and only once all four have passed. Each confirmation records who, how and when.
+- **After listing**, a real creator states each month; confirming it records the revenue, collects it and pays investors in one step. Until then nobody is paid on it, and months are confirmed in order.
+- **Recruiting.** Staff issue invitation codes; `STUDIO_INVITE_ONLY=true` makes a code the only way to apply.
+- **In the demo** the creators are invented, so a track record is generated around the pitch and an automated reviewer stands in for staff. It checks nothing, and every such listing is labelled *Simulated*. It never acts on a real creator.
+
+What this does not do: pull figures from YouTube automatically (that needs Google API credentials) or move real money.
 
 ## Layout
 
 ```
 shared/          money math, calendar, valuation model, API types (used by server and web)
 server/
-  domain/        ledger, orders, offerings, distributions, studio, reconcile
+  domain/        ledger, orders, offerings, distributions, studio, reconcile,
+                 verification (the four checks), statements (monthly), invites
   queries/       read models
   sim/           revenue model, creator roster, bots, scheduler, seeder
   http/          API routes, auth, rate limiting
@@ -94,6 +112,7 @@ Copy `.env.example` to `.env`. The ones that matter:
 | `DATABASE_URL` | *(empty)* | Empty runs the embedded Postgres in `DATA_DIR`, which one process at a time may open (a second is refused with a message saying who holds it). A `postgres://` URL uses that server (`PG_POOL_MAX` sets the pool size, default 10). |
 | `DEMO_MODE` | on locally, **off in production** | One-click guest, demo and ops sign-ins, and automatic review of creator applications. |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | *(unset)* | Ensures an operations login at boot. Needed when demo mode is off. If an account with that email already exists it is taken over and signed out everywhere. |
+| `STUDIO_INVITE_ONLY` | `false` | Only creators holding an invitation code from the Operations desk can apply to list. |
 | `TRUST_PROXY` | `0` | How many reverse proxies are in front of the server. Rate limits go by client address: `0` uses the connection's own address and ignores `X-Forwarded-For`; behind one proxy set `1`. |
 | `ALLOWED_HOSTS` | this machine locally, any in production | Host names the API answers for. Set it to your domain in production. |
 | `SIM_SECONDS_PER_DAY` | `8` | Real seconds per market day. |
@@ -120,7 +139,7 @@ The software is the smaller half. Selling revenue shares to the public for real 
 - **A licensed intermediary.** Primary offerings through a registered funding portal or broker-dealer; secondary trading through an alternative trading system. Offerings need an exemption or registration and real disclosures.
 - **Identity and eligibility.** KYC/AML, investor limits, sanctions screening.
 - **Real money rails.** Deposits and withdrawals through a payments partner, with customer funds held at a bank; the `world:paper_deposits` account becomes a bank account.
-- **Verified revenue, collected at source.** Platform and bank connections, and revenue routed through a controlled collection account, so payouts never depend on a creator choosing to pay. `recordRevenueReport` is where that plugs in.
+- **Revenue pulled, not stated, and collected by a bank.** The checks here make staff confirm every figure before it counts and record a collection mandate. Going live means pulling the figures directly (platform and bank connections) and a real collection account with a banking partner, so payouts never depend on a creator choosing to pay.
 - **Market integrity.** Creators hold inside information about their own revenue; surveillance, disclosure rules and trading restrictions are part of the product.
 
 Every creator, figure and trader in this repository is fictional.

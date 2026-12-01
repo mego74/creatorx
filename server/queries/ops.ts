@@ -2,6 +2,7 @@
 import { dayKey } from '../../shared/time'
 import type { AuditEntry, JournalEntryView, OpsOverview } from '../../shared/types'
 import { one, type Queryable } from '../db'
+import { listInvites } from '../domain/invites'
 import type { Platform } from '../platform'
 import { loadPendingStatements, loadReviewQueue } from './offerings'
 
@@ -71,6 +72,7 @@ export async function loadOpsOverview(p: Platform): Promise<OpsOverview> {
     trialBalance: trial.map((r) => ({ type: r.type, accounts: r.accounts, balanceCents: r.balance })),
     reviewQueue: await loadReviewQueue(q),
     statements: await loadPendingStatements(q),
+    invites: await listInvites(q),
   }
 }
 

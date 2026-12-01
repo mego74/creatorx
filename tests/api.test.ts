@@ -416,6 +416,61 @@ describe('operations', () => {
     expect((await ops.get<unknown[]>('/api/ops/audit')).body.length).toBeGreaterThan(2)
   })
 
+  it('issues invitations, and holds the door when the Studio is invitation-only', async () => {
+    const ops = client()
+    await ops.post('/api/auth/demo', { persona: 'ops' })
+    expect((await client().post('/api/ops/invites', { note: 'x' })).status).toBe(401)
+    const made = await ops.post<OpsOverview>('/api/ops/invites', { note: 'For the woodworking channel' })
+    expect(made.status).toBe(200)
+    const invite = made.body.invites.find((i) => i.note === 'For the woodworking channel')!
+    expect(invite).toMatchObject({ status: 'open', usedBy: null, ticker: null })
+    const spare = (await ops.post<OpsOverview>('/api/ops/invites', { note: 'Spare' })).body.invites.find((i) => i.note === 'Spare')!
+
+    // The same platform with applications by invitation only.
+    const closed = createApp({ ...p, config: { ...p.config, studioInviteOnly: true } })
+    let cookie = ''
+    const call = async (path: string, body?: unknown) => {
+      const res = await closed.app.request(path, {
+        method: body ? 'POST' : 'GET',
+        headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(cookie ? { cookie } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+      })
+      cookie = res.headers.get('set-cookie')?.split(';')[0] ?? cookie
+      return { status: res.status, body: (await res.json()) as any }
+    }
+    expect((await call('/api/session')).body.inviteOnly).toBe(true)
+    expect((await client().get<SessionInfo>('/api/session')).body.inviteOnly).toBe(false)
+    await call('/api/auth/guest', {})
+    const pitch = {
+      name: 'Plane & Chisel',
+      handle: 'planeandchisel',
+      category: 'DIY & Making',
+      tagline: 'Hand-tool woodworking.',
+      bio: 'A furniture maker filming whole builds with nothing that plugs in.',
+      subscribers: 60_000,
+      monthlyRevenueCents: 900_000,
+      growthAnnualBps: 2000,
+      mix: { ads: 60, sponsors: 20, merch: 20, memberships: 0 },
+      eligibleSources: ['ads', 'sponsors', 'merch'],
+      ticker: 'PLNE',
+      revenueShareBps: 1000,
+      termMonths: 36,
+      raiseCents: 2_000_000,
+      useOfFunds: 'Timber for a year of builds and a second camera.',
+    }
+    const refused = await call('/api/studio/apply', pitch)
+    expect([refused.status, refused.body.error.code]).toEqual([409, 'INVITE_REQUIRED'])
+    expect((await call('/api/studio/apply', { ...pitch, inviteCode: invite.code })).status).toBe(200)
+    closed.close()
+
+    const after = (await ops.get<OpsOverview>('/api/ops/overview')).body.invites
+    expect(after.find((i) => i.code === invite.code)).toMatchObject({ status: 'used', ticker: 'PLNE' })
+    // An unused invitation can be withdrawn; a used one cannot.
+    expect((await ops.del(`/api/ops/invites/${spare.code}`)).status).toBe(200)
+    expect((await ops.del(`/api/ops/invites/${invite.code}`)).status).toBe(409)
+    expect((await ops.get<OpsOverview>('/api/ops/overview')).body.invites.find((i) => i.code === spare.code)?.status).toBe('revoked')
+  })
+
   it('refuses cross-site writes', async () => {
     const c = client()
     const res = await c.post('/api/auth/guest', {}, { origin: 'https://evil.example', host: 'localhost' })

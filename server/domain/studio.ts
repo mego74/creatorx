@@ -20,6 +20,7 @@ import { newId } from '../ids'
 import { initialState, simulateMonth, type SimParams } from '../sim/fundamentals'
 import { type Effects, type EngineCtx, notify } from './context'
 import { recordRevenueReport } from './distributions'
+import { claimInvite, redeemInvite } from './invites'
 import { createListing, MIN_FILL_BPS, OFFERING_DAYS } from './offerings'
 import { refreshValuation } from './valuations'
 import { startVerification } from './verification'
@@ -49,6 +50,9 @@ export interface ApplyOptions {
   worldSeed: number
   /** The market around this creator is the demo's invented one. */
   simulated: boolean
+  /** Only creators holding an invitation from staff may apply. */
+  inviteOnly?: boolean
+  inviteCode?: string
 }
 
 export async function applyToList(
@@ -60,6 +64,11 @@ export async function applyToList(
   fx: Effects,
 ): Promise<{ offeringId: string; ticker: string }> {
   const { worldSeed } = opts
+  const given = (opts.inviteCode ?? app.inviteCode ?? '').trim()
+  if (opts.inviteOnly && !given) {
+    throw fail.conflict('INVITE_REQUIRED', 'CreatorX is listing creators by invitation for now. Enter the code you were given.')
+  }
+  const invite = given ? await claimInvite(tx, given) : null
   const L = STUDIO_LIMITS
   const ticker = app.ticker.trim().toUpperCase()
   if (!(CATEGORIES as readonly string[]).includes(app.category)) throw fail.invalid('Pick a category from the list.')
@@ -211,6 +220,7 @@ export async function applyToList(
     useOfFunds: app.useOfFunds.trim(),
     status: 'in_review',
   })
+  if (invite) await redeemInvite(tx, invite, userId, offeringId)
   await startVerification(tx, ctx, offeringId, creatorId, {
     monthlyRevenueCents: app.monthlyRevenueCents,
     growthAnnualBps: app.growthAnnualBps,

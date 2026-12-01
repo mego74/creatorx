@@ -1,9 +1,9 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { Check, ExternalLink, Pause, Play, RefreshCw, X } from 'lucide-react'
+import { Check, Copy, ExternalLink, Pause, Play, RefreshCw, X } from 'lucide-react'
 import { useState } from 'react'
 import { fmtBps, fmtInt, fmtUsd } from '@shared/format'
 import { periodLabel } from '@shared/time'
-import type { JournalEntryView, PendingStatement, ReviewItem, RevenueMethod } from '@shared/types'
+import type { InviteView, JournalEntryView, PendingStatement, ReviewItem, RevenueMethod } from '@shared/types'
 import { Money } from '@/components/Price'
 import { Empty, ErrorNote, PageSkeleton, SectionHead, Stamp, Stat } from '@/components/ui'
 import { AgreementSheet, COLLECTION_METHOD, Flags, recordLine } from '@/components/Verification'
@@ -308,6 +308,72 @@ function Statement({ m, onDone }: { m: PendingStatement; onDone: () => void }) {
   )
 }
 
+/** Invitations for creators the team has recruited. With the Studio invitation-only, a code is the only way to apply. */
+function Invitations({ invites, inviteOnly, onDone }: { invites: InviteView[]; inviteOnly: boolean; onDone: () => void }) {
+  const toast = useToast()
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const run = async (call: () => Promise<unknown>, done: string) => {
+    setBusy(true)
+    try {
+      await call()
+      toast({ title: done, tone: 'ok' })
+      setNote('')
+      onDone()
+    } catch (err) {
+      toast({ title: 'That was not recorded', body: err instanceof Error ? err.message : undefined, tone: 'error' })
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <section className="mt-12">
+      <SectionHead kicker={inviteOnly ? 'The Studio is invitation-only' : 'Applications are open to anyone; a code marks the ones you recruited'} title="Invitations" />
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <input className="field h-9 min-w-[220px] flex-1 text-[13px]" placeholder="Who is it for? (a note for the team)" maxLength={200} value={note} onChange={(e) => setNote(e.target.value)} />
+        <button className="btn btn-ink btn-sm" disabled={busy} onClick={() => void run(() => api.createInvite(note), 'Invitation created')}>
+          Create an invitation
+        </button>
+      </div>
+      {invites.length > 0 && (
+        <table className="sheet mt-2">
+          <thead>
+            <tr>
+              <th>Code</th>
+              <th>For</th>
+              <th>Status</th>
+              <th className="r" />
+            </tr>
+          </thead>
+          <tbody>
+            {invites.slice(0, 20).map((i) => (
+              <tr key={i.code}>
+                <td className="num font-semibold whitespace-nowrap">{i.code}</td>
+                <td className="max-w-[280px] truncate text-ink-2">{i.note || '—'}</td>
+                <td className="text-[12.5px]">
+                  {i.status === 'used' ? `Used by ${i.usedBy ?? 'a creator'}${i.ticker ? ` · ${i.ticker}` : ''}` : i.status === 'revoked' ? 'Withdrawn' : 'Open'}
+                </td>
+                <td className="r whitespace-nowrap">
+                  {i.status === 'open' && (
+                    <>
+                      <button className="btn btn-ghost btn-sm px-2" onClick={() => void navigator.clipboard?.writeText(i.code).then(() => toast({ title: 'Code copied', tone: 'plain' }))}>
+                        <Copy size={13} /> Copy
+                      </button>
+                      <button className="btn btn-ghost btn-sm px-2" disabled={busy} onClick={() => void run(() => api.revokeInvite(i.code), 'Invitation withdrawn')}>
+                        <X size={13} /> Withdraw
+                      </button>
+                    </>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
+  )
+}
+
 export function Ops() {
   const { user, session, demo } = useSession()
   const admin = user?.role === 'admin'
@@ -490,6 +556,8 @@ export function Ops() {
           data.reviewQueue.map((r) => <Review key={r.offering.id} item={r} onDone={() => void qc.invalidateQueries({ queryKey: ['ops'] })} />)
         )}
       </section>
+
+      <Invitations invites={data.invites} inviteOnly={session.inviteOnly} onDone={() => void qc.invalidateQueries({ queryKey: ['ops'] })} />
 
       {data.statements.length > 0 && (
         <section className="mt-12">

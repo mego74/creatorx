@@ -152,6 +152,8 @@ export const api = {
   setClock: (input: { paused?: boolean; secondsPerDay?: number }) => post<ClockState>('/api/ops/clock', input),
   review: (id: string, decision: 'approve' | 'reject', note?: string) =>
     post<OpsOverview>(`/api/ops/offerings/${id}/review`, { decision, note }),
+  createInvite: (note: string) => post<OpsOverview>('/api/ops/invites', { note }),
+  revokeInvite: (code: string) => request<OpsOverview>('DELETE', `/api/ops/invites/${encodeURIComponent(code)}`),
   confirmStatement: (input: { creatorId: string; period: string; verified: boolean; method?: Exclude<RevenueMethod, 'demo'>; note?: string }) =>
     post<OpsOverview>('/api/ops/statements', input),
   verifyGate: (

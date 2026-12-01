@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Db } from '../server/db'
+import { createInvite, listInvites, revokeInvite } from '../server/domain/invites'
 import { approveOffering, setOfferingStatus } from '../server/domain/offerings'
 import { applyToList } from '../server/domain/studio'
 import {
@@ -433,5 +434,46 @@ describe('the demo’s stand-in reviewer', () => {
     expect(await db.tx((tx) => demoReview(tx, twoDaysOn, fx()))).toEqual([])
     expect((await loadVerification(db, real.offeringId)).gates).toMatchObject({ channel: 'claimed', revenue: 'submitted' })
     expect(await statusOf(real.offeringId)).toBe('in_review')
+  })
+})
+
+describe('invitations', () => {
+  const applyWith = async (opts: { inviteOnly: boolean; inviteCode?: string }) => {
+    const owner = await makeUser(db, 'Recruit')
+    const result = await db.tx((tx) => applyToList(tx, ctx, owner, application(), { worldSeed: 7, simulated: false, ...opts }, fx()))
+    return { owner, ...result }
+  }
+
+  it('are the only way in while the Studio is invitation-only, and each works once', async () => {
+    const staff = await makeUser(db, 'Recruiter', 0, 'admin')
+    const invite = await db.tx((tx) => createInvite(tx, staff, 'For the woodworking channel we met in May'))
+    expect(invite.code).toMatch(/^CX-[A-Z2-9]{4}-[A-Z2-9]{4}$/)
+
+    await expect(applyWith({ inviteOnly: true })).rejects.toMatchObject({ code: 'INVITE_REQUIRED' })
+    await expect(applyWith({ inviteOnly: true, inviteCode: 'CX-NOPE-NOPE' })).rejects.toMatchObject({ code: 'INVALID_INVITE' })
+
+    // Typed the way people type codes: lower case, stray spaces.
+    const first = await applyWith({ inviteOnly: true, inviteCode: `  ${invite.code.toLowerCase()} ` })
+    const used = (await listInvites(db)).find((i) => i.code === invite.code)!
+    expect(used).toMatchObject({ note: 'For the woodworking channel we met in May', status: 'used', usedBy: 'Recruit', ticker: first.ticker })
+
+    await expect(applyWith({ inviteOnly: true, inviteCode: invite.code })).rejects.toMatchObject({ code: 'INVALID_INVITE' })
+  })
+
+  it('can be withdrawn before they are used', async () => {
+    const staff = await makeUser(db, 'Recruiter', 0, 'admin')
+    const invite = await db.tx((tx) => createInvite(tx, staff, ''))
+    await db.tx((tx) => revokeInvite(tx, invite.code))
+    expect((await listInvites(db)).find((i) => i.code === invite.code)?.status).toBe('revoked')
+    await expect(applyWith({ inviteOnly: true, inviteCode: invite.code })).rejects.toMatchObject({ code: 'INVALID_INVITE' })
+  })
+
+  it('are optional while applications are open, but a code that is given must be good', async () => {
+    const staff = await makeUser(db, 'Recruiter', 0, 'admin')
+    const invite = await db.tx((tx) => createInvite(tx, staff, ''))
+    await applyWith({ inviteOnly: false })
+    await expect(applyWith({ inviteOnly: false, inviteCode: 'CX-NOPE-NOPE' })).rejects.toMatchObject({ code: 'INVALID_INVITE' })
+    await applyWith({ inviteOnly: false, inviteCode: invite.code })
+    expect((await listInvites(db)).find((i) => i.code === invite.code)?.status).toBe('used')
   })
 })

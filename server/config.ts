@@ -18,6 +18,7 @@ const schema = z.object({
   DEMO_MODE: z.string().optional(),
   ADMIN_EMAIL: z.email().optional(),
   ADMIN_PASSWORD: z.string().min(12, 'use at least 12 characters').optional(),
+  STUDIO_INVITE_ONLY: flag(false),
   TRUST_PROXY: z.coerce.number().int().min(0).max(10).default(0),
   ALLOWED_HOSTS: z.string().optional(),
   STARTING_CASH_CENTS: z.coerce.number().int().min(0).default(1_000_000),
@@ -39,6 +40,8 @@ export interface Config {
   dbPoolMax?: number
   dataDir: string
   demoMode: boolean
+  /** Only creators holding an invitation from staff may apply to list. */
+  studioInviteOnly: boolean
   /** If both are set, an operations account with this login is ensured at boot. */
   admin?: { email: string; password: string }
   /**
@@ -87,6 +90,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
     // One-click guest, demo and ops sign-ins are a demo convenience: on by default locally, off in production.
     demoMode: e.DEMO_MODE === undefined ? e.NODE_ENV !== 'production' : ['1', 'true', 'yes', 'on'].includes(e.DEMO_MODE.toLowerCase()),
     admin: e.ADMIN_EMAIL && e.ADMIN_PASSWORD ? { email: e.ADMIN_EMAIL.toLowerCase(), password: e.ADMIN_PASSWORD } : undefined,
+    studioInviteOnly: e.STUDIO_INVITE_ONLY,
     trustProxy: e.TRUST_PROXY,
     allowedHosts: parseHosts(e.ALLOWED_HOSTS, e.NODE_ENV === 'production'),
     startingCashCents: e.STARTING_CASH_CENTS,
@@ -110,6 +114,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     port: 0,
     dataDir: ':memory:',
     demoMode: true,
+    studioInviteOnly: false,
     trustProxy: 0,
     allowedHosts: LOCAL_HOSTS,
     startingCashCents: 1_000_000,

@@ -29,6 +29,8 @@ export interface Me {
 export interface SessionInfo {
   user: Me | null
   demoMode: boolean
+  /** Creators need an invitation from staff to apply. */
+  inviteOnly: boolean
   clock: ClockState
   fees: { takerBps: number; placementBps: number; collarBps: number }
   startingCashCents: number
@@ -483,6 +485,8 @@ export interface StudioApplication {
   termMonths: number
   raiseCents: number
   useOfFunds: string
+  /** The invitation the creator was given, if any. Required while the Studio is invitation-only. */
+  inviteCode?: string
 }
 
 /** The revenue-share agreement behind an offering. The signer's name is only given to the creator and to staff. */
@@ -500,6 +504,17 @@ export interface ReviewItem {
   verification: VerificationView
   /** What the applicant claimed up front. */
   pitch: { monthlyRevenueCents: number; growthAnnualBps: number; subscribers: number }
+}
+
+/** An invitation staff have issued to a creator they recruited. */
+export interface InviteView {
+  code: string
+  note: string
+  status: 'open' | 'used' | 'revoked'
+  createdAt: string
+  usedBy: string | null
+  /** The listing it was used for. */
+  ticker: string | null
 }
 
 /** The month a listed creator has to state next, and where that statement stands. */
@@ -576,6 +591,8 @@ export interface OpsOverview {
   reviewQueue: ReviewItem[]
   /** Monthly statements from listed creators, waiting to be confirmed. */
   statements: PendingStatement[]
+  /** Invitations issued to recruited creators, newest first. */
+  invites: InviteView[]
 }
 
 export interface JournalEntryView {

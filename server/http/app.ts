@@ -19,6 +19,7 @@ import type {
 import { CATEGORIES } from '../../shared/types'
 import { SOURCES } from '../../shared/valuation'
 import { notify } from '../domain/context'
+import { createInvite, revokeInvite } from '../domain/invites'
 import { approveOffering, setOfferingStatus, subscribe } from '../domain/offerings'
 import { cancelOrder, placeOrder, previewOrder } from '../domain/orders'
 import { decideMonthlyStatement, submitMonthlyStatement } from '../domain/statements'
@@ -128,7 +129,9 @@ const schemas = {
     termMonths: z.number().int(),
     raiseCents: z.number().int().positive(),
     useOfFunds: z.string().trim().min(10).max(400),
+    inviteCode: z.string().trim().max(40).optional(),
   }),
+  invite: z.object({ note: z.string().trim().max(200).default('') }),
   revenue: z.object({
     evidence: z.string().max(600).default(''),
     statements: z
@@ -334,6 +337,7 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
     return c.json<SessionInfo>({
       user: user ? toMe(user) : null,
       demoMode: config.demoMode,
+      inviteOnly: config.studioInviteOnly,
       clock: p.clock.state(),
       fees: { takerBps: config.takerFeeBps, placementBps: config.placementFeeBps, collarBps: config.marketCollarBps },
       startingCashCents: config.startingCashCents,
@@ -601,7 +605,7 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
     limiter.check(`apply:${user.id}`, 6, 60_000)
     const input = await body(c, schemas.application)
     const result = await ex.exec(async (tx, fx) => {
-      const created = await applyToList(tx, ex.ctx, user.id, input, { worldSeed: config.sim.seed, simulated: config.sim.enabled }, fx)
+      const created = await applyToList(tx, ex.ctx, user.id, input, { worldSeed: config.sim.seed, simulated: config.sim.enabled, inviteOnly: config.studioInviteOnly }, fx)
       await audit(tx, user.id, 'studio.apply', { type: 'offering', id: created.offeringId }, { ticker: created.ticker })
       return created
     })
@@ -693,6 +697,24 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
         })
       }
       await audit(tx, staff.id, `ops.${what}_${input.verified ? 'confirmed' : 'refused'}`, { type: 'offering', id }, { method: input.method ?? null, note: input.note ?? null })
+    })
+    return c.json(await loadOpsOverview(p))
+  })
+
+  // Invitations for creators staff have recruited.
+  app.post('/api/ops/invites', requireAdmin, async (c) => {
+    const input = await body(c, schemas.invite)
+    await ex.exec(async (tx) => {
+      const { code } = await createInvite(tx, me(c).id, input.note)
+      await audit(tx, me(c).id, 'ops.invite_created', { type: 'invite', id: code }, { note: input.note })
+    })
+    return c.json(await loadOpsOverview(p))
+  })
+  app.delete('/api/ops/invites/:code', requireAdmin, async (c) => {
+    const code = c.req.param('code')
+    await ex.exec(async (tx) => {
+      await revokeInvite(tx, code)
+      await audit(tx, me(c).id, 'ops.invite_revoked', { type: 'invite', id: code })
     })
     return c.json(await loadOpsOverview(p))
   })
