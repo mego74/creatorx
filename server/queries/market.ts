@@ -16,6 +16,7 @@ import type {
 import { irr, type Source } from '../../shared/valuation'
 import { maybeOne, one, type Queryable, type Row } from '../db'
 import { getBook } from '../domain/orders'
+import { statementsDue } from '../domain/statements'
 import { summarize, SUMMARY_COLUMNS } from '../domain/verification'
 import { fail } from '../errors'
 import type { ClockState } from '../lib/clock'
@@ -302,6 +303,7 @@ export async function loadDetail(q: Queryable, now: Date, ticker: string, viewer
     position: userId ? ((await loadPositions(q, userId, sec.ticker))[0] ?? null) : null,
     offeringId: extra.offering_id,
     verification: summarize(extra),
+    awaitingStatement: trading ? ((await statementsDue(q, now, sec.creator_id)).find((d) => d.ticker === sec.ticker)?.period ?? null) : null,
   }
 }
 

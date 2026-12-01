@@ -109,6 +109,12 @@ function Overview({ sec }: { sec: SecurityDetail }) {
   return (
     <div className="grid gap-8 md:grid-cols-[1.25fr_1fr]">
       <div className="min-w-0 space-y-7">
+        {sec.awaitingStatement && (
+          <p className="rounded-sm border border-rule-2 bg-paper-2 px-3 py-2.5 text-[13px] leading-relaxed text-ink-2">
+            <strong className="font-semibold text-ink">{periodLabel(sec.awaitingStatement)} has not been paid yet.</strong> {sec.creator.name}’s statement for the month is
+            still to be confirmed; holders are paid as soon as it is.
+          </p>
+        )}
         <section>
           <div className="kicker">About</div>
           <p className="serif mt-2 text-[18px] leading-snug">{sec.creator.tagline}</p>

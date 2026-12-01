@@ -25,6 +25,7 @@ import type {
   SessionInfo,
   RevenueMethod,
   Side,
+  StatementDue,
   StatementFigures,
   StudioApplication,
   StudioView,
@@ -141,6 +142,8 @@ export const api = {
     post<VerificationView>(`/api/studio/listings/${offeringId}/agreement`, { name, accept: true }),
   authorizeCollection: (offeringId: string, method: 'payout_routing' | 'direct_debit') =>
     post<VerificationView>(`/api/studio/listings/${offeringId}/collection`, { method }),
+  submitStatement: (offeringId: string, input: StatementFigures & { evidence: string }) =>
+    post<StatementDue | null>(`/api/studio/listings/${offeringId}/statement`, input),
 
   ops: () => get<OpsOverview>('/api/ops/overview'),
   journal: (kind?: string) => get<JournalEntryView[]>(`/api/ops/journal${kind ? `?kind=${kind}` : ''}`),
@@ -149,6 +152,8 @@ export const api = {
   setClock: (input: { paused?: boolean; secondsPerDay?: number }) => post<ClockState>('/api/ops/clock', input),
   review: (id: string, decision: 'approve' | 'reject', note?: string) =>
     post<OpsOverview>(`/api/ops/offerings/${id}/review`, { decision, note }),
+  confirmStatement: (input: { creatorId: string; period: string; verified: boolean; method?: Exclude<RevenueMethod, 'demo'>; note?: string }) =>
+    post<OpsOverview>('/api/ops/statements', input),
   verifyGate: (
     id: string,
     input: { gate: 'channel' | 'revenue'; verified: boolean; method?: Exclude<RevenueMethod, 'demo'>; note?: string },

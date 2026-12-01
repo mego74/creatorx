@@ -21,6 +21,7 @@ import { SOURCES } from '../../shared/valuation'
 import { notify } from '../domain/context'
 import { approveOffering, setOfferingStatus, subscribe } from '../domain/offerings'
 import { cancelOrder, placeOrder, previewOrder } from '../domain/orders'
+import { decideMonthlyStatement, submitMonthlyStatement } from '../domain/statements'
 import { applyToList } from '../domain/studio'
 import { createUser, depositPaper, type User } from '../domain/users'
 import {
@@ -144,6 +145,21 @@ const schemas = {
       .optional(),
     monthlyViews: z.number().int().min(0).max(100_000_000_000).optional(),
     uploadsPerMonth: z.number().int().min(0).max(10_000).optional(),
+  }),
+  statement: z.object({
+    period: z.string().regex(/^\d{4}-\d{2}$/),
+    ads: z.number().int().min(0),
+    sponsors: z.number().int().min(0),
+    merch: z.number().int().min(0),
+    memberships: z.number().int().min(0),
+    evidence: z.string().max(600),
+  }),
+  confirmStatement: z.object({
+    creatorId: z.string().min(1).max(64),
+    period: z.string().regex(/^\d{4}-\d{2}$/),
+    verified: z.boolean(),
+    method: z.enum(['platform_access', 'documents', 'connected']).optional(),
+    note: z.string().trim().max(400).optional(),
   }),
   signature: z.object({ name: z.string().max(120), accept: z.boolean() }),
   collection: z.object({ method: z.enum(['payout_routing', 'direct_debit']) }),
@@ -577,7 +593,7 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
 
   // -------------------------------------------------------------- studio ----
   app.get('/api/studio', requireUser, async (c) =>
-    c.json<StudioView>({ listings: await loadStudioListings(db, me(c).id), categories: [...CATEGORIES] }),
+    c.json<StudioView>({ listings: await loadStudioListings(db, now(), me(c).id), categories: [...CATEGORIES] }),
   )
 
   app.post('/api/studio/apply', requireUser, async (c) => {
@@ -617,6 +633,21 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
     signAgreement(tx, ex.ctx, id, user.id, { name: input.name, accept: input.accept, ip: c.get('ip') }),
   )
   studioStep('collection', schemas.collection, (tx, id, user, input) => authorizeCollection(tx, ex.ctx, id, user.id, input.method))
+
+  // After listing, a creator who states their own revenue does so here, month by month.
+  app.post('/api/studio/listings/:id/statement', requireUser, async (c) => {
+    const user = me(c)
+    limiter.check(`checks:${user.id}`, 40, 60_000)
+    const input = await body(c, schemas.statement)
+    const id = c.req.param('id')
+    await ex.exec(async (tx, fx) => {
+      const { creatorId } = await applicantOf(tx, id)
+      await submitMonthlyStatement(tx, ex.ctx, creatorId, user.id, input)
+      await audit(tx, user.id, 'studio.statement', { type: 'offering', id }, { period: input.period })
+      fx.users.add(user.id)
+    })
+    return c.json((await loadStudioListings(db, now(), user.id)).find((l) => l.offering.id === id)?.statementDue ?? null)
+  })
 
   // ----------------------------------------------------------------- ops ----
   app.get('/api/ops/overview', requireAdmin, async (c) => c.json(await loadOpsOverview(p)))
@@ -662,6 +693,46 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
         })
       }
       await audit(tx, staff.id, `ops.${what}_${input.verified ? 'confirmed' : 'refused'}`, { type: 'offering', id }, { method: input.method ?? null, note: input.note ?? null })
+    })
+    return c.json(await loadOpsOverview(p))
+  })
+
+  // Confirming a stated month puts it on the record, collects it and pays the creator's investors.
+  app.post('/api/ops/statements', requireAdmin, async (c) => {
+    const input = await body(c, schemas.confirmStatement)
+    const staff = me(c)
+    if (input.verified && !input.method) throw fail.invalid('Say how the revenue was checked.')
+    await ex.exec(async (tx, fx) => {
+      const paid = await decideMonthlyStatement(
+        tx,
+        ex.ctx,
+        input.creatorId,
+        input.period,
+        staff.id,
+        { verified: input.verified, method: input.method ?? 'documents', note: input.note },
+        fx,
+      )
+      const owner = await maybeOne<{ owner_user_id: string | null; ticker: string }>(
+        tx,
+        `SELECT c.owner_user_id, (SELECT ticker FROM securities s WHERE s.creator_id = c.id ORDER BY s.created_at DESC LIMIT 1) AS ticker
+         FROM creators c WHERE c.id = $1`,
+        [input.creatorId],
+      )
+      if (owner?.owner_user_id) {
+        await notify(tx, fx, {
+          userId: owner.owner_user_id,
+          type: 'statement',
+          title: input.verified ? `${owner.ticker}: your ${input.period} statement is confirmed` : `${owner.ticker}: your ${input.period} statement was sent back`,
+          body: input.verified ? 'Your investors have been paid for the month.' : (input.note ?? 'See the note in the Studio and send it again.'),
+          data: { ticker: owner.ticker, period: input.period },
+          simTime: now(),
+        })
+      }
+      await audit(tx, staff.id, `ops.statement_${input.verified ? 'confirmed' : 'refused'}`, { type: 'creator', id: input.creatorId }, {
+        period: input.period,
+        method: input.method ?? null,
+        paidCents: paid.reduce((a, d) => a + d.poolCents, 0),
+      })
     })
     return c.json(await loadOpsOverview(p))
   })

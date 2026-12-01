@@ -3,7 +3,7 @@ import { Check, ExternalLink, Pause, Play, RefreshCw, X } from 'lucide-react'
 import { useState } from 'react'
 import { fmtBps, fmtInt, fmtUsd } from '@shared/format'
 import { periodLabel } from '@shared/time'
-import type { JournalEntryView, ReviewItem, RevenueMethod } from '@shared/types'
+import type { JournalEntryView, PendingStatement, ReviewItem, RevenueMethod } from '@shared/types'
 import { Money } from '@/components/Price'
 import { Empty, ErrorNote, PageSkeleton, SectionHead, Stamp, Stat } from '@/components/ui'
 import { AgreementSheet, COLLECTION_METHOD, Flags, recordLine } from '@/components/Verification'
@@ -258,6 +258,56 @@ function Review({ item, onDone }: { item: ReviewItem; onDone: () => void }) {
   )
 }
 
+/** A stated month from a listed creator. Confirming it pays that creator's investors. */
+function Statement({ m, onDone }: { m: PendingStatement; onDone: () => void }) {
+  const toast = useToast()
+  const [busy, setBusy] = useState(false)
+  const [note, setNote] = useState('')
+  const [method, setMethod] = useState<Exclude<RevenueMethod, 'demo'>>('platform_access')
+  const decide = async (verified: boolean) => {
+    setBusy(true)
+    try {
+      await api.confirmStatement({ creatorId: m.creatorId, period: m.period, verified, method: verified ? method : undefined, note: note.trim() || undefined })
+      toast({ title: verified ? `${m.ticker}: ${periodLabel(m.period)} confirmed, ${fmtUsd(m.poolCents)} paid to investors` : `${m.ticker}: statement sent back`, tone: verified ? 'money' : 'plain' })
+      onDone()
+    } catch (err) {
+      toast({ title: 'That was not recorded', body: err instanceof Error ? err.message : undefined, tone: 'error' })
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="border-b border-rule py-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-3">
+        <div className="text-[15px] font-semibold">
+          {m.creatorName} <span className="num ml-1 text-[12px] text-ink-3">{m.ticker}</span> <span className="ml-2 font-normal text-ink-2">{periodLabel(m.period)}</span>
+        </div>
+        <div className="num text-[13px]">
+          {fmtUsd(m.totalCents, { decimals: 0 })} stated · {fmtUsd(m.eligibleCents, { decimals: 0 })} shared · <span className="font-semibold">pays investors {fmtUsd(m.poolCents)}</span>
+        </div>
+      </div>
+      <div className="num mt-1 text-[12.5px] text-ink-2">
+        Ads {fmtUsd(m.ads, { decimals: 0 })} · sponsors {fmtUsd(m.sponsors, { decimals: 0 })} · merch {fmtUsd(m.merch, { decimals: 0 })} · members {fmtUsd(m.memberships, { decimals: 0 })}
+      </div>
+      {m.evidence && <div className="mt-1 text-[12.5px] text-ink-2">Proof, according to the creator: {m.evidence}</div>}
+      <div className="mt-2.5 flex flex-wrap items-center gap-2">
+        <select className="field h-8 w-auto pr-8 text-[12.5px]" value={method} onChange={(e) => setMethod(e.target.value as typeof method)} aria-label="How the revenue was checked">
+          <option value="platform_access">I saw it on the platform’s own figures</option>
+          <option value="documents">I checked it against statements</option>
+          <option value="connected">It was pulled from the platform</option>
+        </select>
+        <input className="field h-8 min-w-[180px] flex-1 text-[12.5px]" placeholder="Note (optional)" maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} />
+        <button className="btn btn-ink btn-sm" disabled={busy} onClick={() => void decide(true)}>
+          <Check size={13} /> Confirm and pay
+        </button>
+        <button className="btn btn-sm" disabled={busy} onClick={() => void decide(false)}>
+          <X size={13} /> Send back
+        </button>
+      </div>
+    </div>
+  )
+}
+
 export function Ops() {
   const { user, session, demo } = useSession()
   const admin = user?.role === 'admin'
@@ -440,6 +490,15 @@ export function Ops() {
           data.reviewQueue.map((r) => <Review key={r.offering.id} item={r} onDone={() => void qc.invalidateQueries({ queryKey: ['ops'] })} />)
         )}
       </section>
+
+      {data.statements.length > 0 && (
+        <section className="mt-12">
+          <SectionHead kicker={`${fmtInt(data.statements.length)} waiting · confirming one pays its investors`} title="Monthly statements" />
+          {data.statements.map((m) => (
+            <Statement key={`${m.creatorId}-${m.period}-${m.ticker}`} m={m} onDone={() => void qc.invalidateQueries({ queryKey: ['ops'] })} />
+          ))}
+        </section>
+      )}
 
       <section className="mt-12">
         <SectionHead kicker="Newest first · click an entry to see both sides" title="Journal">

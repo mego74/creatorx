@@ -512,3 +512,68 @@ export function CreatorChecks({ l }: { l: StudioListing }) {
     </div>
   )
 }
+
+/** After listing: the month a creator who states their own revenue owes next. */
+export function MonthlyStatement({ l }: { l: StudioListing }) {
+  const due = l.statementDue
+  const qc = useQueryClient()
+  const toast = useToast()
+  const [busy, setBusy] = useState(false)
+  const [amounts, setAmounts] = useState<Record<Cell, string>>({ ads: '', sponsors: '', merch: '', memberships: '' })
+  const [evidence, setEvidence] = useState('')
+  if (!due) return null
+  const cents = (s: string) => Math.round((Number(s) || 0) * 100)
+  const month = periodLabel(due.period)
+  const submit = async () => {
+    setBusy(true)
+    try {
+      await api.submitStatement(l.offering.id, { period: due.period, ads: cents(amounts.ads), sponsors: cents(amounts.sponsors), merch: cents(amounts.merch), memberships: cents(amounts.memberships), evidence })
+      toast({ title: `${month} statement submitted`, tone: 'ok' })
+    } catch (err) {
+      toast({ title: 'That did not go through', body: err instanceof Error ? err.message : undefined, tone: 'error' })
+    } finally {
+      setBusy(false)
+      void qc.invalidateQueries({ queryKey: ['studio'] })
+    }
+  }
+  return (
+    <div className="mt-5 border-t border-rule pt-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="kicker">Monthly statement · {month}</div>
+        <span className={cn('rounded-full border px-2.5 py-0.5 text-[11px] font-semibold', TONE[due.status === 'submitted' ? 'wait' : due.status === 'rejected' ? 'bad' : 'todo'])}>
+          {due.status === 'submitted' ? 'With a reviewer' : due.status === 'rejected' ? 'Sent back' : 'Due'}
+        </span>
+      </div>
+      {due.status === 'submitted' ? (
+        <p className="mt-2 text-[13.5px] text-ink-2">A reviewer is confirming it. Your investors are paid for {month} as soon as it is.</p>
+      ) : (
+        <>
+          <p className="mt-2 text-[13.5px] leading-relaxed text-ink-2">
+            {due.status === 'rejected' ? <span className="text-down">{due.note ?? 'A reviewer sent this back.'} </span> : null}
+            State what you earned in {month}, in dollars. Your investors are paid once a reviewer has confirmed it.
+          </p>
+          <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
+            {SOURCE_COLUMNS.map(([cell, label]) => (
+              <label key={cell} className="block">
+                <span className="kicker">{label}</span>
+                <input
+                  className="field num mt-1 h-9 text-right"
+                  inputMode="decimal"
+                  placeholder="0"
+                  value={amounts[cell]}
+                  onChange={(e) => setAmounts({ ...amounts, [cell]: e.target.value.replace(/[^\d.]/g, '').slice(0, 10) })}
+                />
+              </label>
+            ))}
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <input className="field h-9 min-w-[220px] flex-1 text-[13px]" placeholder="Where can we see the proof?" maxLength={600} value={evidence} onChange={(e) => setEvidence(e.target.value)} />
+            <button className="btn btn-ink btn-sm" disabled={busy || evidence.trim().length < 10} onClick={() => void submit()}>
+              {busy ? 'Sending…' : `Submit ${month}`}
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}

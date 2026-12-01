@@ -167,15 +167,18 @@ export function summarize(r: Row): VerificationSummary {
 }
 
 /** Who an application belongs to, for telling them what staff decided. */
-export async function applicantOf(q: Queryable, offeringId: string): Promise<{ userId: string | null; ticker: string; pitch: PitchFigures }> {
+export async function applicantOf(
+  q: Queryable,
+  offeringId: string,
+): Promise<{ userId: string | null; creatorId: string; ticker: string; pitch: PitchFigures }> {
   const r = await maybeOne(
     q,
-    `SELECT c.owner_user_id, s.ticker, v.pitch FROM verifications v JOIN creators c ON c.id = v.creator_id
+    `SELECT c.owner_user_id, c.id AS creator_id, s.ticker, v.pitch FROM verifications v JOIN creators c ON c.id = v.creator_id
      JOIN offerings o ON o.id = v.offering_id JOIN securities s ON s.id = o.security_id WHERE v.offering_id = $1`,
     [offeringId],
   )
   if (!r) throw fail.notFound('That application')
-  return { userId: r.owner_user_id, ticker: r.ticker, pitch: r.pitch as PitchFigures }
+  return { userId: r.owner_user_id, creatorId: r.creator_id, ticker: r.ticker, pitch: r.pitch as PitchFigures }
 }
 
 /** The statements behind an application's track record, oldest first. */

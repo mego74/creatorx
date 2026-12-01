@@ -8,7 +8,7 @@ import { designOffering, MODEL, normalizeMix, SOURCE_LABEL, SOURCES, type Offeri
 import { Bars, Legend } from '@/components/charts'
 import { Seal } from '@/components/Seal'
 import { Line, SectionHead, Stamp } from '@/components/ui'
-import { CreatorChecks } from '@/components/Verification'
+import { CreatorChecks, MonthlyStatement } from '@/components/Verification'
 import { simNow } from '@/lib/live'
 import { useApply, useStudio } from '@/lib/queries'
 import { useSession } from '@/lib/session'
@@ -119,6 +119,7 @@ function ListingCard({ l }: { l: StudioListing }) {
         </>
       )}
       {o.reviewNote && failed && <p className="mt-3 text-[13px] text-ink-2">{o.reviewNote}</p>}
+      <MonthlyStatement l={l} />
 
       <div className="mt-5 grid grid-cols-2 gap-x-6 gap-y-4 border-t border-rule pt-4 md:grid-cols-4">
         <div>

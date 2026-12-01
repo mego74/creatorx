@@ -6,6 +6,7 @@
 import { type Tx, type Queryable } from '../db'
 import { type Effects, type EngineCtx, recordEvent } from '../domain/context'
 import { payDistribution, recordRevenueReport, type DistributionResult } from '../domain/distributions'
+import { announceStatementsDue } from '../domain/statements'
 import { refreshValuation } from '../domain/valuations'
 import { initialState, simulateMonth, type SimParams, type SimState } from './fundamentals'
 
@@ -99,12 +100,18 @@ export async function closeMonth(
     }
   }
 
+  // A contract pays on a month once that month is on the record. An invented creator's month has
+  // just been generated; a real creator's arrives when their statement is confirmed, and pays then.
+  const onRecord = new Set(
+    (await tx.query<{ creator_id: string }>('SELECT creator_id FROM revenue_reports WHERE period = $1', [period])).map((r) => r.creator_id),
+  )
   const distributions: DistributionResult[] = []
   for (const s of securities) {
-    if (s.status !== 'trading') continue
+    if (s.status !== 'trading' || !onRecord.has(s.creator_id)) continue
     const d = await payDistribution(tx, ctx, s.id, period, fx)
     if (d) distributions.push(d)
   }
+  await announceStatementsDue(tx, ctx, period, fx)
   for (const s of securities) await refreshValuation(tx, s.id)
 
   fx.marketChanged = true

@@ -1,10 +1,12 @@
 /** Read models for the primary market and the creator studio. */
 import { addDays } from '../../shared/time'
-import type { OfferingView, ReviewItem, StoredValuationView, StudioListing } from '../../shared/types'
+import { investorPool } from '../../shared/money'
+import type { OfferingView, PendingStatement, ReviewItem, StoredValuationView, StudioListing } from '../../shared/types'
 import { irr, type Source } from '../../shared/valuation'
 import type { Queryable, Row } from '../db'
 import { ACCT, getBalance } from '../domain/ledger'
 import { MAX_INVESTOR_SHARE_BPS } from '../domain/offerings'
+import { statementsDue } from '../domain/statements'
 import { applicantOf, loadVerification, summarize, SUMMARY_COLUMNS } from '../domain/verification'
 import { fail } from '../errors'
 import { creatorCard, type Viewer } from './market'
@@ -110,11 +112,39 @@ export async function loadReviewQueue(q: Queryable): Promise<ReviewItem[]> {
   return out
 }
 
+/** Monthly statements from listed creators that staff have not decided on yet, oldest first. */
+export async function loadPendingStatements(q: Queryable): Promise<PendingStatement[]> {
+  const rows = await q.query(
+    `SELECT m.*, c.name AS creator_name, s.ticker, s.eligible_sources, s.revenue_share_bps, s.issued_shares, s.total_shares
+     FROM revenue_statements m JOIN creators c ON c.id = m.creator_id
+     JOIN securities s ON s.creator_id = c.id AND s.status = 'trading' AND s.start_period <= m.period AND s.end_period >= m.period
+     WHERE m.status = 'submitted' ORDER BY m.submitted_at, s.ticker`,
+  )
+  return rows.map((r) => {
+    const eligible = (r.eligible_sources as Source[]).reduce((a, s) => a + (r[`${s}_cents`] as number), 0)
+    return {
+      creatorId: r.creator_id,
+      creatorName: r.creator_name,
+      ticker: r.ticker,
+      period: r.period,
+      ads: r.ads_cents,
+      sponsors: r.sponsors_cents,
+      merch: r.merch_cents,
+      memberships: r.memberships_cents,
+      totalCents: r.ads_cents + r.sponsors_cents + r.merch_cents + r.memberships_cents,
+      eligibleCents: eligible,
+      poolCents: investorPool(eligible, r.revenue_share_bps, r.issued_shares, r.total_shares),
+      evidence: r.evidence,
+    }
+  })
+}
+
 /** Everything a creator has listed, with what it raised and what it has paid out. */
-export async function loadStudioListings(q: Queryable, userId: string): Promise<StudioListing[]> {
+export async function loadStudioListings(q: Queryable, now: Date, userId: string): Promise<StudioListing[]> {
   const rows = await q.query(`${SELECT} WHERE c.owner_user_id = $1 ORDER BY o.created_at DESC`, [userId])
   const out: StudioListing[] = []
   for (const r of rows) {
+    const due = r.security_status === 'trading' ? (await statementsDue(q, now, r.creator_id)).find((d) => d.ticker === r.ticker) : undefined
     const proceeds = await getBalance(q, ACCT.proceeds(r.creator_id))
     const revenue = r.start_period
       ? ((
@@ -128,6 +158,7 @@ export async function loadStudioListings(q: Queryable, userId: string): Promise<
     out.push({
       offering: toView(r, userId),
       verification: await loadVerification(q, r.id),
+      statementDue: due ? { period: due.period, status: due.status, note: due.note } : null,
       securityStatus: r.security_status,
       proceedsCents: proceeds.balanceCents,
       paidToInvestorsCents: r.total_distributed_cents,

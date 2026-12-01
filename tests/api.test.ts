@@ -12,6 +12,8 @@ import type {
   WalletView,
 } from '../shared/types'
 import { testConfig } from '../server/config'
+import { settleOffering, subscribe } from '../server/domain/offerings'
+import { Effects } from '../server/domain/context'
 import { createApp } from '../server/http/app'
 import { startPlatform, type Platform } from '../server/platform'
 
@@ -534,5 +536,100 @@ describe('the front door', () => {
     // An address nobody has an account for is answered the same way as a wrong password.
     expect((await post(owner, '/api/auth/login', { email: 'nobody@example.test', password: 'whatever it is' })).status).toBe(401)
     edge.close()
+  })
+})
+
+describe('a real creator, in a real-time market', () => {
+  it('is listed on confirmed statements and pays each month only once that month is confirmed', async () => {
+    // The same platform with the simulation off: nothing about a new creator is invented.
+    const real = createApp({ ...p, config: { ...p.config, sim: { ...p.config.sim, enabled: false } } })
+    const browser = () => {
+      let cookie = ''
+      return async <T>(method: string, path: string, body?: unknown) => {
+        const res = await real.app.request(path, {
+          method,
+          headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(cookie ? { cookie } : {}) },
+          body: body ? JSON.stringify(body) : undefined,
+        })
+        cookie = res.headers.get('set-cookie')?.split(';')[0] ?? cookie
+        return { status: res.status, body: (await res.json()) as T }
+      }
+    }
+    const creator = browser()
+    const ops = browser()
+    await creator('POST', '/api/auth/guest', {})
+    await ops('POST', '/api/auth/demo', { persona: 'ops' })
+
+    const applied = await creator<{ offeringId: string }>('POST', '/api/studio/apply', {
+      name: 'North Quay Kitchen',
+      handle: 'northquaykitchen',
+      category: 'Food',
+      tagline: 'Harbour cooking, filmed in one take.',
+      bio: 'A harbour-side cook filming whole services from the pass, start to finish.',
+      subscribers: 150_000,
+      monthlyRevenueCents: 2_000_000,
+      growthAnnualBps: 1000,
+      mix: { ads: 50, sponsors: 50, merch: 0, memberships: 0 },
+      eligibleSources: ['ads', 'sponsors'],
+      ticker: 'NQKT',
+      revenueShareBps: 1000,
+      termMonths: 24,
+      raiseCents: 1_000_000,
+      useOfFunds: 'A second camera and a sound recordist for a year.',
+    })
+    expect(applied.status).toBe(200)
+    const id = applied.body.offeringId
+    const listing = async () => (await creator<StudioView>('GET', '/api/studio')).body.listings.find((l) => l.offering.id === id)!
+
+    // No track record was invented: the creator has to state it.
+    const fresh = await listing()
+    expect(fresh.verification.revenue).toMatchObject({ generated: false, statements: [] })
+    expect(fresh.offering.fairValueCents).toBeNull()
+    expect((await creator('POST', `/api/studio/listings/${id}/revenue`, { evidence: 'In the shared folder.' })).status).toBe(400)
+    const statements = fresh.verification.revenue.periods.map((period) => ({ period, ads: 1_000_000, sponsors: 1_000_000, merch: 0, memberships: 0 }))
+    expect((await creator('POST', `/api/studio/listings/${id}/revenue`, { evidence: 'Viewer access to YouTube Studio; statements in the shared folder.', statements })).status).toBe(200)
+    await creator('POST', `/api/studio/listings/${id}/channel`, {})
+    await creator('POST', `/api/studio/listings/${id}/agreement`, { name: 'Robin Quay', accept: true })
+    await creator('POST', `/api/studio/listings/${id}/collection`, { method: 'direct_debit' })
+    await ops('POST', `/api/ops/offerings/${id}/verify`, { gate: 'channel', verified: true })
+    await ops('POST', `/api/ops/offerings/${id}/verify`, { gate: 'revenue', verified: true, method: 'platform_access' })
+    expect((await ops('POST', `/api/ops/offerings/${id}/review`, { decision: 'approve' })).status).toBe(200)
+    expect((await listing()).offering.fairValueCents).toBeGreaterThan(0)
+
+    // The offering fills and settles (the market maker takes it all, to keep this about statements).
+    const shares = (await listing()).offering.sharesOffered
+    await p.ex.exec(async (tx) => {
+      await subscribe(tx, p.ex.ctx, { userId: p.house.mm, offeringId: id, shares }, new Effects())
+      expect(await settleOffering(tx, p.ex.ctx, id, new Effects())).toBe('funded')
+    })
+    const makerCash = async () => (await p.db.query('SELECT balance_cents FROM accounts WHERE id = $1', [`user:${p.house.mm}:cash`]))[0].balance_cents as number
+
+    const was = p.clock.now()
+    try {
+      // The listing month ends. Nothing is generated, nothing is paid, and the creator owes a statement.
+      const listed = `${was.toISOString().slice(0, 7)}`
+      p.clock.jumpTo(new Date(Date.UTC(was.getUTCFullYear(), was.getUTCMonth() + 1, 3)))
+      expect((await listing()).statementDue).toEqual({ period: listed, status: 'due', note: null })
+      expect(((await (await real.app.request('/api/securities/NQKT')).json()) as SecurityDetail).awaitingStatement).toBe(listed)
+
+      const month = { period: listed, ads: 1_200_000, sponsors: 800_000, merch: 500_000, memberships: 0, evidence: 'Same access as before; this month in the shared folder.' }
+      expect((await creator('POST', `/api/studio/listings/${id}/statement`, month)).status).toBe(200)
+      expect((await listing()).statementDue).toMatchObject({ status: 'submitted' })
+      const queue = (await ops<OpsOverview>('GET', '/api/ops/overview')).body.statements
+      expect(queue).toEqual([expect.objectContaining({ ticker: 'NQKT', period: listed, totalCents: 2_500_000, eligibleCents: 2_000_000 })])
+      // Only staff confirm a month.
+      expect((await creator('POST', '/api/ops/statements', { creatorId: queue[0].creatorId, period: listed, verified: true, method: 'documents' })).status).toBe(403)
+
+      const before = await makerCash()
+      expect((await ops('POST', '/api/ops/statements', { creatorId: queue[0].creatorId, period: listed, verified: true, method: 'documents' })).status).toBe(200)
+      // 10% of the $20,000 of shared revenue (merchandise is not shared), all of it to the one holder.
+      expect((await makerCash()) - before).toBe(200_000)
+      expect((await listing()).statementDue).toBeNull()
+      expect(((await (await real.app.request('/api/securities/NQKT')).json()) as SecurityDetail).awaitingStatement).toBeNull()
+      expect((await ops<OpsOverview>('GET', '/api/ops/overview')).body.statements).toEqual([])
+    } finally {
+      p.clock.jumpTo(was)
+      real.close()
+    }
   })
 })

@@ -129,6 +129,8 @@ export interface SecurityDetail extends SecuritySummary {
   offeringId: string | null
   /** How the listing was checked before it was allowed to open. */
   verification: VerificationSummary
+  /** A month that has ended and is not paid yet because the creator's statement for it is not confirmed. */
+  awaitingStatement: string | null
 }
 
 export interface Candle {
@@ -500,10 +502,38 @@ export interface ReviewItem {
   pitch: { monthlyRevenueCents: number; growthAnnualBps: number; subscribers: number }
 }
 
+/** The month a listed creator has to state next, and where that statement stands. */
+export interface StatementDue {
+  period: string
+  /** `due`: nothing stated yet. `submitted`: with a reviewer. `rejected`: sent back. */
+  status: 'due' | 'submitted' | 'rejected'
+  note: string | null
+}
+
+/** A stated month waiting for staff to confirm it. Confirming it pays the creator's investors. */
+export interface PendingStatement {
+  creatorId: string
+  creatorName: string
+  ticker: string
+  period: string
+  ads: number
+  sponsors: number
+  merch: number
+  memberships: number
+  totalCents: number
+  /** The part of it the contract shares. */
+  eligibleCents: number
+  /** What investors will be paid when it is confirmed. */
+  poolCents: number
+  evidence: string
+}
+
 export interface StudioListing {
   offering: OfferingView
   /** The checks on this listing, with the working details only its owner and staff see. */
   verification: VerificationView
+  /** For a listed creator who states their own revenue: the month now owed. */
+  statementDue: StatementDue | null
   securityStatus: SecurityStatus
   /** Capital received, net of the placement fee. */
   proceedsCents: number
@@ -544,6 +574,8 @@ export interface OpsOverview {
   reconciliation: { ok: boolean; ranAt: string; checks: ReconcileCheck[] } | null
   trialBalance: { type: string; accounts: number; balanceCents: number }[]
   reviewQueue: ReviewItem[]
+  /** Monthly statements from listed creators, waiting to be confirmed. */
+  statements: PendingStatement[]
 }
 
 export interface JournalEntryView {
