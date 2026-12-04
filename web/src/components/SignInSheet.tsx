@@ -79,7 +79,7 @@ export function SignInSheet() {
   }
 
   const cash = fmtUsd(s.session.startingCashCents, { decimals: 0 })
-  // In the demo of a two-market site, accounts are wiped whenever the demo is reset,
+  // In the demo of a two-market site, accounts are wiped whenever the demo starts over,
   // so it offers no email accounts: an account to keep belongs in the real market.
   const playOnly = s.session.venue === 'demo'
   return (
@@ -118,7 +118,7 @@ export function SignInSheet() {
           {error && <p className="pt-1 text-[13px] text-down">{error}</p>}
           {playOnly && (
             <p className="pt-2 text-[12px] leading-relaxed text-ink-3">
-              The demo can be reset at any time, and play accounts go with it. For an account you keep, use the{' '}
+              The demo starts over from time to time and play accounts go with it. For an account you keep, use the{' '}
               <a className="underline underline-offset-2 hover:text-ink" href={venueHref('real')}>
                 real market
               </a>

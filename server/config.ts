@@ -19,6 +19,7 @@ const schema = z.object({
   VENUES: z.string().optional(),
   DEMO_DATABASE_URL: z.string().optional(),
   DEMO_OPS: z.string().optional(),
+  DEMO_WORLD_MONTHS: z.coerce.number().int().min(1).max(600).default(12),
   PAPER_TOP_UPS: flag(false),
   ADMIN_EMAIL: z.email().optional(),
   ADMIN_PASSWORD: z.string().min(12, 'use at least 12 characters').optional(),
@@ -87,6 +88,8 @@ export interface SiteConfig extends Config {
   venues: VenueId[]
   /** A Postgres server for the demo market. Unset, the demo uses the embedded database. */
   demoDatabaseUrl?: string
+  /** The demo market is rebuilt once it is this many market months old and nobody is in it. */
+  demoWorldMonths: number
 }
 
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]']
@@ -126,7 +129,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): SiteConfig 
   const e = parsed.data
   if (e.DEMO_DATABASE_URL && e.DEMO_DATABASE_URL === e.DATABASE_URL) {
     throw new StartupError(
-      'Invalid configuration:\n  DEMO_DATABASE_URL: the demo needs a database of its own. It is wiped whenever the demo is reset, so it must never be the real market\'s.',
+      'Invalid configuration:\n  DEMO_DATABASE_URL: the demo needs a database of its own. It is wiped and rebuilt as it ages, so it must never be the real market\'s.',
     )
   }
   return {
@@ -138,6 +141,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): SiteConfig 
     dataDir: e.DATA_DIR,
     venues: parseVenues(e.VENUES),
     demoDatabaseUrl: e.DEMO_DATABASE_URL,
+    demoWorldMonths: e.DEMO_WORLD_MONTHS,
     // What follows describes a single market; venueConfig() turns it into the demo or the real one.
     venue: null,
     demoMode: true,
@@ -166,7 +170,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): SiteConfig 
 
 /** The settings one of the two markets runs with. */
 export function venueConfig(site: SiteConfig, id: VenueId): Config {
-  const { venues: _venues, demoDatabaseUrl, ...shared } = site
+  const { venues: _venues, demoDatabaseUrl, demoWorldMonths: _months, ...shared } = site
   // Each market gets its own folder. In memory (tests) there is nothing to split.
   const dataDir = site.dataDir === ':memory:' ? site.dataDir : join(site.dataDir, id)
   if (id === 'demo') {

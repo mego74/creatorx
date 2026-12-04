@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Me, SessionInfo } from '@shared/types'
 import { api } from './api'
 import { reconnectStream, setClock } from './live'
@@ -18,6 +18,9 @@ interface SessionValue {
   login: (input: { email: string; password: string }) => Promise<void>
   logout: () => Promise<void>
 }
+
+/** Set just before a reload caused by the demo starting over, so the next page can say so. */
+export const NEW_WORLD_FLAG = 'cx-new-world'
 
 const Ctx = createContext<SessionValue | null>(null)
 
@@ -60,8 +63,22 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   })
   const [sheet, setSheet] = useState<{ open: boolean; reason: string | null }>({ open: false, reason: null })
 
+  // The demo market is rebuilt from time to time. When that happens under an open page, everything
+  // the page knows (the account, the prices, the holdings) belongs to a market that no longer exists.
+  const world = useRef<string | null>(null)
   useEffect(() => {
-    if (q.data) setClock(q.data.clock)
+    if (!q.data) return
+    if (world.current && world.current !== q.data.world) {
+      try {
+        sessionStorage.setItem(NEW_WORLD_FLAG, '1')
+      } catch {
+        /* private mode: the page still reloads, just without the note */
+      }
+      window.location.reload()
+      return
+    }
+    world.current = q.data.world
+    setClock(q.data.clock)
   }, [q.data])
 
   const refresh = useCallback(async () => {

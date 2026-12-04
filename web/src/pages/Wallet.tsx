@@ -123,7 +123,7 @@ export function WalletPage() {
                 <div className="tear" />
                 <p className="text-[11.5px] leading-relaxed text-ink-3">
                   {session.venue === 'demo'
-                    ? 'Spent it all? A new play account is one click away after you sign out.'
+                    ? 'Spent it all? The demo starts over from time to time, and a new play account is one click away after you sign out.'
                     : 'It is paper money. Real deposits would arrive here from a bank through a payments partner.'}
                 </p>
               </div>

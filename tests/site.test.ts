@@ -16,18 +16,22 @@ import { settleOffering } from '../server/domain/offerings'
 import { createUser, depositPaper } from '../server/domain/users'
 import { createApp } from '../server/http/app'
 import { createSession, ensureAdmin } from '../server/http/auth'
+import { setState } from '../server/sim/calendar'
+import { worldVerdict } from '../server/sim/keeper'
 import { startSite, type Site } from '../server/site'
 
 /**
  * The whole site through its one HTTP app: a demo market and a real market
- * side by side.
+ * side by side, and the demo rebuilding itself.
  */
 
 const NOW = new Date('2026-11-30T15:00:00Z')
+const HOUR = 3_600_000
 
 const config: SiteConfig = {
   ...testConfig({ paperTopUps: false, sim: { enabled: true, secondsPerDay: 8, autoPause: false, seed: 11 } }),
   venues: ['demo', 'real'],
+  demoWorldMonths: 12,
 }
 
 let site: Site
@@ -103,6 +107,9 @@ describe('two markets on one site', () => {
     expect(real).toMatchObject({ venue: 'real', demoMode: false, realTime: true, topUps: false, user: null })
     expect(demo.clock.secondsPerDay).toBe(8)
     expect(real.clock).toMatchObject({ secondsPerDay: 86_400, paused: false })
+    expect(demo.world).toBeTruthy()
+    expect(real.world).toBeTruthy()
+    expect(demo.world).not.toBe(real.world)
   })
 
   it('the demo: one click in, a fixed stake, invented creators at different prices', async () => {
@@ -311,6 +318,76 @@ describe('the real market, end to end', () => {
     const held = async (person: ReturnType<typeof as>) => (await person.get<Portfolio>('/api/real/portfolio')).body.positions.find((x) => x.ticker === 'KITC')?.quantity
     expect(await held(seller)).toBe(cap - 10)
     expect(await held(buyer)).toBe(cap + 10)
+  })
+})
+
+describe('the demo rebuilds itself', () => {
+  const policy = { maxMonths: 12, minTrading: 8, idleMs: 45_000 }
+
+  it('lets a world run while it is young or someone is in it, and replaces it once it is old and the room is empty', () => {
+    expect(worldVerdict({ ageMonths: 3, trading: 14, emptyForMs: 10 * HOUR }, policy)).toBe('keep')
+    expect(worldVerdict({ ageMonths: 30, trading: 14, emptyForMs: 0 }, policy)).toBe('keep')
+    // Someone who has only just left may be loading the next page.
+    expect(worldVerdict({ ageMonths: 30, trading: 14, emptyForMs: 5_000 }, policy)).toBe('keep')
+    expect(worldVerdict({ ageMonths: 12, trading: 14, emptyForMs: 45_000 }, policy)).toBe('rebuild')
+    // A market with almost nothing left to trade is no demo at all, even with someone watching.
+    expect(worldVerdict({ ageMonths: 2, trading: 7, emptyForMs: 0 }, policy)).toBe('rebuild')
+  })
+
+  it('starts a new world and leaves the real market untouched', async () => {
+    const c = client()
+    await c.post('/api/demo/auth/guest')
+    await c.post('/api/real/auth/register', { email: 'cy@creatorx.test', password: 'correct horse battery', displayName: 'Cy' })
+    const before = (await c.get<SessionInfo>('/api/demo/session')).body
+    expect(before.user).not.toBeNull()
+    const realBefore = (await c.get<SessionInfo>('/api/real/session')).body
+    const guests = await count('demo', 'SELECT COUNT(*) AS n FROM users WHERE is_guest')
+    expect(guests).toBeGreaterThan(0)
+
+    await site.rebuildDemo('test')
+
+    const after = (await c.get<SessionInfo>('/api/demo/session')).body
+    expect(after.world).not.toBe(before.world)
+    // The play account went with the old world.
+    expect(after.user).toBeNull()
+    expect(await count('demo', 'SELECT COUNT(*) AS n FROM users WHERE is_guest')).toBe(0)
+    const market = (await c.get<MarketOverview>('/api/demo/market')).body
+    expect(market.securities.filter((s) => s.status === 'trading').length).toBeGreaterThanOrEqual(12)
+    // …and a new one is one click away.
+    expect((await c.post('/api/demo/auth/guest')).status).toBe(200)
+    expect((await c.get<WalletView>('/api/demo/wallet')).body.cashCents).toBe(1_000_000)
+
+    const realAfter = (await c.get<SessionInfo>('/api/real/session')).body
+    expect(realAfter.world).toBe(realBefore.world)
+    expect(realAfter.user).toMatchObject({ email: 'cy@creatorx.test' })
+  })
+
+  it('checks on its own: a young world stays, an old empty one goes, a watched one stays', async () => {
+    const later = Date.now() + HOUR
+    const world = async () => (await client().get<SessionInfo>('/api/demo/session')).body.world
+    const first = await world()
+    expect(await site.keepDemo(later)).toBe('kept')
+    expect(await world()).toBe(first)
+
+    // Make this world thirteen months old.
+    const age = async () => {
+      const p = site.venue('demo')!.platform
+      const started = new Date(p.clock.now())
+      started.setUTCMonth(started.getUTCMonth() - 13)
+      await setState(p.db, 'world', { id: p.world.id, startedAt: started.toISOString() })
+    }
+    await age()
+    // Somebody is watching: leave it alone.
+    const leave = site.venue('demo')!.platform.bus.subscribe(null, () => undefined)
+    expect(await site.keepDemo(later)).toBe('kept')
+    leave()
+    expect(await site.keepDemo(Date.now() + 5_000)).toBe('kept')
+    expect(await world()).toBe(first)
+
+    expect(await site.keepDemo(later)).toBe('rebuilt')
+    const second = await world()
+    expect(second).not.toBe(first)
+    expect(await site.keepDemo(later)).toBe('kept')
   })
 })
 

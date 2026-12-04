@@ -1,11 +1,12 @@
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { Component, useEffect, type ReactNode } from 'react'
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router'
+import { fmtUsd } from '@shared/format'
 import { Shell } from './components/Shell'
 import { Empty } from './components/ui'
 import { connectStream } from './lib/live'
 import { invalidate, STALE, useSite } from './lib/queries'
-import { SessionProvider, useSession } from './lib/session'
+import { NEW_WORLD_FLAG, SessionProvider, useSession } from './lib/session'
 import { ToastProvider, useToast } from './lib/toast'
 import { BASENAME, VENUE, venueHref } from './lib/venue'
 import { Landing } from './pages/Landing'
@@ -140,6 +141,27 @@ function MovedToDemo() {
   return null
 }
 
+/** Says so, once, when the page was reloaded because the demo market started over. */
+function NewWorldNotice() {
+  const toast = useToast()
+  const { session } = useSession()
+  useEffect(() => {
+    try {
+      if (sessionStorage.getItem(NEW_WORLD_FLAG) !== '1') return
+      sessionStorage.removeItem(NEW_WORLD_FLAG)
+    } catch {
+      return
+    }
+    toast({
+      title: 'The demo market has started over',
+      body: `It is rebuilt from time to time. Your play account went with the old one: take a fresh ${fmtUsd(session.startingCashCents, { decimals: 0 })} to carry on.`,
+      tone: 'ok',
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  return null
+}
+
 export function App() {
   return (
     <ErrorBoundary>
@@ -148,6 +170,7 @@ export function App() {
           <ToastProvider>
             <BrowserRouter basename={BASENAME}>
               <LiveBridge />
+              <NewWorldNotice />
               <Routes>
                 {VENUE ? (
                   // Inside a market: /demo/… or /real/…. The same pages, on that market's data.

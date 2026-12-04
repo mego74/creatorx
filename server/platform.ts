@@ -4,6 +4,7 @@ import type { Config } from './config'
 import { openDb, type Db } from './db'
 import { migrate } from './db/schema'
 import { Exchange } from './exchange'
+import { newId } from './ids'
 import { SimClock } from './lib/clock'
 import { log } from './logger'
 import { getState, setState } from './sim/calendar'
@@ -23,20 +24,39 @@ export interface Platform {
   sim: MarketSim | null
   scheduler: Scheduler
   house: House
+  /** This market's identity. A demo that has been rebuilt is a new world. */
+  world: World
+  /** How long the market has had nobody connected, in milliseconds; 0 while somebody is. */
+  emptyFor(realNow?: number): number
   /** Pause or resume the market by hand (overrides the idle auto-pause). */
   setPaused(paused: boolean): void
   setSecondsPerDay(seconds: number): void
-  stop(): Promise<void>
+  /** `keepDb` leaves the database open, for a market that is about to be rebuilt on it. */
+  stop(opts?: { keepDb?: boolean }): Promise<void>
+}
+
+export interface World {
+  id: string
+  /** Market time at which this world began. */
+  startedAt: string
 }
 
 export interface StartOptions {
   now?: Date
   start?: boolean
+  /** Use this open database instead of opening the configured one. */
+  db?: Db
+  /** Erase everything in the database first. Only ever for the demo, which is rebuilt as it ages. */
+  fresh?: boolean
 }
 
 export async function startPlatform(config: Config, opts: StartOptions = {}): Promise<Platform> {
-  const db = await openDb(config)
-  // The demo can be reset at any time, so the embedded database is all it needs. Real accounts deserve better.
+  if (opts.fresh && config.venue !== 'demo') {
+    throw new Error('refusing to erase a market that is not the demo')
+  }
+  const db = opts.db ?? (await openDb(config))
+  if (opts.fresh) await db.exec('DROP SCHEMA public CASCADE; CREATE SCHEMA public;')
+  // The demo is rebuilt as it ages, so the embedded database is all it needs. Real accounts deserve better.
   if (config.env === 'production' && db.kind === 'embedded' && config.venue !== 'demo') {
     log.warn('the real market is running on the embedded database, which is not safe against power loss. Set DATABASE_URL for anything that matters.')
   }
@@ -54,6 +74,7 @@ export async function startPlatform(config: Config, opts: StartOptions = {}): Pr
       // The real market starts empty: no invented creators, no simulated traders.
       house = await seedEmpty(db, simStart)
     }
+    await setState(db, 'world', { id: newId('wld'), startedAt: simStart.toISOString() } satisfies World)
   } else {
     const saved = await getState<{ simTime: string }>(db, 'clock')
     simStart = saved ? new Date(saved.simTime) : new Date()
@@ -82,6 +103,14 @@ export async function startPlatform(config: Config, opts: StartOptions = {}): Pr
   // the last midnight it crossed was actually processed.
   const calendar = await getState<{ lastDay: string }>(db, 'calendar')
 
+  let world = await getState<World>(db, 'world')
+  if (!world) {
+    // A database from before worlds had names: date it from when it was first built.
+    const seeded = await getState<{ today?: string }>(db, 'seeded')
+    world = { id: newId('wld'), startedAt: seeded?.today ? `${seeded.today}T00:00:00.000Z` : simStart.toISOString() }
+    await setState(db, 'world', world)
+  }
+
   const clock = new SimClock(simStart, config.sim.enabled ? config.sim.secondsPerDay : REAL_TIME)
   const bus = new Bus()
   const ex = new Exchange(db, clock, config, bus)
@@ -100,9 +129,16 @@ export async function startPlatform(config: Config, opts: StartOptions = {}): Pr
   const autoPause = config.sim.enabled && config.sim.autoPause
   const announce = () => bus.clock(clock.state())
 
+  // When the last person left. Nobody is connected at start.
+  let emptySince: number | null = Date.now()
+  bus.onPresence = (clients) => {
+    emptySince = clients > 0 ? null : (emptySince ?? Date.now())
+  }
+
   if (autoPause) {
     // Nobody watching: stop the clock and the bots so an idle laptop stays idle and the market does not run away.
     bus.onPresence = (clients) => {
+      emptySince = clients > 0 ? null : (emptySince ?? Date.now())
       if (clients > 0) {
         if (idleTimer) clearTimeout(idleTimer)
         idleTimer = null
@@ -138,6 +174,10 @@ export async function startPlatform(config: Config, opts: StartOptions = {}): Pr
     sim,
     scheduler,
     house,
+    world,
+    emptyFor(realNow: number = Date.now()) {
+      return emptySince === null ? 0 : Math.max(0, realNow - emptySince)
+    },
     setPaused(paused: boolean) {
       manualPause = paused
       if (paused) clock.pause()
@@ -149,14 +189,14 @@ export async function startPlatform(config: Config, opts: StartOptions = {}): Pr
       clock.setSecondsPerDay(seconds)
       announce()
     },
-    async stop() {
+    async stop(stopOpts: { keepDb?: boolean } = {}) {
       scheduler.stop()
       if (idleTimer) clearTimeout(idleTimer)
       for (let i = 0; i < 100 && scheduler.running; i++) await new Promise((r) => setTimeout(r, 50))
       clock.pause()
       await saveClock()
       bus.close()
-      await db.close()
+      if (!stopOpts.keepDb) await db.close()
     },
   }
 }

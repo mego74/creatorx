@@ -7,18 +7,27 @@
  *
  * Each market is a complete exchange of its own: its own database, accounts,
  * ledger and sign-in cookie. Nothing is shared, so play money can never reach
- * the real market's books, and the demo can be reset without touching
- * anything real.
+ * the real market's books, and the demo can be wiped and rebuilt as it ages
+ * without touching anything real.
  */
 import { serveStatic } from '@hono/node-server/serve-static'
 import { Hono, type Context } from 'hono'
 import { secureHeaders } from 'hono/secure-headers'
 import type { ApiError, SiteInfo } from '../shared/types'
 import { venueConfig, type SiteConfig, type VenueId } from './config'
+import type { Db } from './db'
 import { createApp } from './http/app'
 import { ensureAdmin, pruneSessions } from './http/auth'
 import { log } from './logger'
 import { startPlatform, type Platform, type StartOptions } from './platform'
+import { measureWorld, worldVerdict } from './sim/keeper'
+
+/** How often the demo is looked at to see whether it has run its course. */
+const KEEPER_MS = 20_000
+/** Fewer creators trading than this and the demo is replaced even while someone is in it. */
+const MIN_TRADING = 8
+/** How long the demo must be empty before an old world is replaced. Moving between pages is not leaving. */
+const IDLE_MS = 45_000
 
 export interface Venue {
   id: VenueId
@@ -31,23 +40,32 @@ export interface Site {
   config: SiteConfig
   /** The one HTTP app: both markets' APIs, the first page's endpoints and, in production, the pages. */
   app: Hono
-  /** A market this site runs; null for one it does not. */
+  /** A market that is up. The demo is absent for the few seconds it takes to rebuild. */
   venue(id: VenueId): Venue | null
+  /** Look at the demo and rebuild it if it has run its course. */
+  keepDemo(realNow?: number): Promise<'kept' | 'rebuilt'>
+  /** Replace the demo with a new world: same invented creators, history rebuilt up to now, no play accounts. */
+  rebuildDemo(reason: string): Promise<void>
   stop(): Promise<void>
 }
 
-const json = (error: ApiError['error'], status: 404 | 500) =>
+const json = (error: ApiError['error'], status: 404 | 500 | 503, headers?: Record<string, string>) =>
   new Response(JSON.stringify({ error } satisfies ApiError), {
     status,
-    headers: { 'content-type': 'application/json; charset=UTF-8', 'cache-control': 'no-store' },
+    headers: { 'content-type': 'application/json; charset=UTF-8', 'cache-control': 'no-store', ...headers },
   })
 
-export async function startSite(config: SiteConfig, opts: StartOptions = {}): Promise<Site> {
+export async function startSite(config: SiteConfig, opts: Pick<StartOptions, 'now' | 'start'> = {}): Promise<Site> {
   const venues = new Map<VenueId, Venue>()
+  let rebuilding = false
+  let stopped = false
+  // The demo's database while the demo itself is down: between worlds, or after a rebuild that failed.
+  let spare: Db | null = null
+  let keeper: NodeJS.Timeout | null = null
 
-  const open = async (id: VenueId): Promise<Venue> => {
+  const open = async (id: VenueId, extra: Pick<StartOptions, 'db' | 'fresh'> = {}): Promise<Venue> => {
     const venue = venueConfig(config, id)
-    const platform = await startPlatform(venue, opts)
+    const platform = await startPlatform(venue, { ...opts, ...extra })
     await pruneSessions(platform.db)
     if (venue.admin) {
       // The way into the real market's operations desk.
@@ -63,9 +81,9 @@ export async function startSite(config: SiteConfig, opts: StartOptions = {}): Pr
     return { id, platform, app, close }
   }
 
-  const shut = async (v: Venue) => {
+  const shut = async (v: Venue, keepDb = false) => {
     v.close()
-    await v.platform.stop()
+    await v.platform.stop({ keepDb })
   }
 
   try {
@@ -76,6 +94,52 @@ export async function startSite(config: SiteConfig, opts: StartOptions = {}): Pr
   }
 
   const showcase: VenueId = config.venues.includes('demo') ? 'demo' : 'real'
+
+  // ------------------------------------------------------------- demo ----
+  const rebuildDemo = async (reason: string): Promise<void> => {
+    const old = venues.get('demo')
+    const db = old?.platform.db ?? spare
+    if (!db || rebuilding) return
+    rebuilding = true
+    const started = Date.now()
+    try {
+      // Requests for the demo are told to come back in a moment while it is away.
+      spare = db
+      if (old) {
+        venues.delete('demo')
+        await shut(old, true)
+      }
+      venues.set('demo', await open('demo', { db, fresh: true }))
+      spare = null
+      log.info('the demo market was rebuilt', { reason, ms: Date.now() - started })
+    } finally {
+      rebuilding = false
+    }
+  }
+
+  const keepDemo = async (realNow: number = Date.now()): Promise<'kept' | 'rebuilt'> => {
+    const demo = venues.get('demo')
+    if (rebuilding || stopped) return 'kept'
+    if (!demo) {
+      // A rebuild failed part-way and left no demo at all: try again.
+      if (!spare) return 'kept'
+      await rebuildDemo('finishing a rebuild that failed')
+      return 'rebuilt'
+    }
+    const state = await measureWorld(demo.platform, realNow)
+    if (worldVerdict(state, { maxMonths: config.demoWorldMonths, minTrading: MIN_TRADING, idleMs: IDLE_MS }) === 'keep') return 'kept'
+    await rebuildDemo(
+      state.trading < MIN_TRADING ? `only ${state.trading} creators still trading` : `${Math.floor(state.ageMonths)} market months old and nobody in it`,
+    )
+    return 'rebuilt'
+  }
+
+  if (opts.start !== false && config.venues.includes('demo')) {
+    keeper = setInterval(() => {
+      keepDemo().catch((err) => log.error('could not check on the demo market', { error: err instanceof Error ? (err.stack ?? err.message) : String(err) }))
+    }, KEEPER_MS)
+    keeper.unref()
+  }
 
   // ------------------------------------------------------------- http ----
   const production = config.env === 'production'
@@ -107,7 +171,12 @@ export async function startSite(config: SiteConfig, opts: StartOptions = {}): Pr
   /** Hand a request to one market, as if it had been sent to that market's own API. */
   const forward = (c: Context, id: VenueId, path: string): Response | Promise<Response> => {
     const venue = venues.get(id)
-    if (!venue) return noSuch()
+    if (!venue) {
+      if (id === 'demo' && (rebuilding || spare)) {
+        return json({ code: 'REBUILDING', message: 'The demo market is starting over. It will be back in a few seconds.' }, 503, { 'retry-after': '5' })
+      }
+      return noSuch()
+    }
     const url = new URL(c.req.url)
     url.pathname = `/api${path}`
     return venue.app.fetch(new Request(url, c.req.raw), c.env)
@@ -120,11 +189,16 @@ export async function startSite(config: SiteConfig, opts: StartOptions = {}): Pr
     return c.json<SiteInfo>({ venues: [...config.venues], showcase, startingCashCents: config.startingCashCents })
   })
 
-  // One answer for whoever watches the process.
+  // One answer for whoever watches the process. A demo that is rebuilding is not a reason to restart it.
   app.get('/api/health', async (c) => {
     const report: Record<string, unknown> = {}
     let ok = true
-    for (const [id, venue] of venues) {
+    for (const id of config.venues) {
+      const venue = venues.get(id)
+      if (!venue) {
+        report[id] = { status: 'rebuilding' }
+        continue
+      }
       try {
         const res = await venue.app.request('/api/health')
         report[id] = await res.json()
@@ -159,9 +233,17 @@ export async function startSite(config: SiteConfig, opts: StartOptions = {}): Pr
     config,
     app,
     venue: (id) => venues.get(id) ?? null,
+    keepDemo,
+    rebuildDemo,
     async stop() {
+      stopped = true
+      if (keeper) clearInterval(keeper)
+      // Let a rebuild that is under way finish, so its database is closed with the rest.
+      for (let i = 0; i < 400 && rebuilding; i++) await new Promise((r) => setTimeout(r, 50))
       for (const v of venues.values()) await shut(v)
       venues.clear()
+      if (spare) await spare.close().catch(() => undefined)
+      spare = null
     },
   }
 }

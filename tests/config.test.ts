@@ -8,7 +8,7 @@ describe('configuration', () => {
     expect(c.databaseUrl).toBeUndefined()
     expect(c.sim).toMatchObject({ secondsPerDay: 8, autoPause: true })
     // Both markets run, and nobody can print themselves more paper money.
-    expect(c).toMatchObject({ venues: ['demo', 'real'], paperTopUps: false })
+    expect(c).toMatchObject({ venues: ['demo', 'real'], paperTopUps: false, demoWorldMonths: 12 })
   })
 
   it('runs the demo as a play market: invented creators, fast clock, one-click accounts, a fixed stake', () => {
@@ -103,5 +103,6 @@ describe('configuration', () => {
     expect(() => loadConfig({ TAKER_FEE_BPS: '-5' })).toThrow(/TAKER_FEE_BPS/)
     expect(() => loadConfig({ SIM_SECONDS_PER_DAY: '0' })).toThrow(/SIM_SECONDS_PER_DAY/)
     expect(() => loadConfig({ NODE_ENV: 'staging' })).toThrow(/NODE_ENV/)
+    expect(() => loadConfig({ DEMO_WORLD_MONTHS: '0' })).toThrow(/DEMO_WORLD_MONTHS/)
   })
 })

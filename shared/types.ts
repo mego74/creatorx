@@ -43,6 +43,8 @@ export interface SessionInfo {
   user: Me | null
   /** Which market this is; null when the server runs a single unnamed one. */
   venue: VenueId | null
+  /** Changes when the demo market is rebuilt: everything the page knew about the old one is gone. */
+  world: string
   /** The market clock is the wall clock (no fast-forward, no simulated traders). */
   realTime: boolean
   /** People can add paper money beyond their starting stake. */

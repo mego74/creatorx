@@ -197,6 +197,7 @@ export function Landing() {
               <button className="btn btn-ink btn-lg" onClick={() => void startDemo()} disabled={starting}>
                 {starting ? 'Opening the demo…' : user ? 'Back to the demo' : 'Start the demo'} <ArrowRight size={17} />
               </button>
+              <span className="text-[12px] text-ink-3">It starts over from time to time.</span>
             </Door>
           )}
           {hasReal && (

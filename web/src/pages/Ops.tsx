@@ -553,7 +553,7 @@ export function Ops() {
               </div>
               <p className="mt-2 text-[12px] leading-relaxed text-ink-3">
                 Market time is {shortDateYear(data.clock.simTime)}. The demo runs on accelerated time so payouts, offerings and maturities happen while you watch; it pauses
-                by itself when nobody is connected.
+                by itself when nobody is connected, and starts over once it is old and empty.
               </p>
             </section>
           )}

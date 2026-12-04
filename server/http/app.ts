@@ -193,7 +193,7 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
   const now = () => p.clock.now()
   // Anyone can walk into the operations desk with one click: the demo, unless the site has shut that door.
   const openDesk = config.demoMode && config.demoOps
-  // The demo can be reset at any time. It has play accounts only: nobody's email or password is kept in it.
+  // The demo is wiped and rebuilt as it ages. It has play accounts only: nobody's email or password is kept in it.
   const playOnly = () => {
     if (config.venue === 'demo') throw fail.forbidden('The demo has play accounts only. For an account you keep, use the real market.')
   }
@@ -341,6 +341,7 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
     return c.json<SessionInfo>({
       user: user ? toMe(user) : null,
       venue: config.venue,
+      world: p.world.id,
       realTime: !config.sim.enabled,
       topUps: config.paperTopUps,
       demoOps: openDesk,
