@@ -245,7 +245,7 @@ function LiveBadge() {
   return (
     <span className="inline-flex items-center gap-1.5" title="This is a simulated market running on accelerated time.">
       <i className="blink size-1.5 rounded-full bg-up" />
-      {VENUE ? 'Market open' : 'Demo market open'} <span className="hidden sm:inline">· one day every {clock.secondsPerDay}s</span>
+      Market open <span className="hidden sm:inline">· one day every {clock.secondsPerDay}s</span>
     </span>
   )
 }
@@ -360,9 +360,11 @@ function Masthead() {
   return (
     <>
       <header className="mx-auto w-full max-w-[1240px] px-4 md:px-6">
-        <div className="kicker flex items-center justify-between gap-3 py-2">
-          <span className="hidden md:inline">Vol. II · No. {issue}</span>
-          <LiveBadge />
+        {/* The first page belongs to neither market. An issue number, the demo's clock and its
+            fast-forwarded date would only read as mistakes there, so they are kept inside the markets. */}
+        <div className={cn('kicker flex items-center gap-3 py-2', VENUE ? 'justify-between' : 'justify-end')}>
+          {VENUE && <span className="hidden md:inline">Vol. II · No. {issue}</span>}
+          {VENUE && <LiveBadge />}
           <button className="inline-flex items-center gap-1.5 hover:text-ink" onClick={toggleTheme} aria-label="Switch between day and night editions">
             {dark ? <Moon size={12} /> : <Sun size={12} />}
             {dark ? 'Night edition' : 'Day edition'}
@@ -379,9 +381,15 @@ function Masthead() {
             Creator<span className="text-accent italic">X</span>
           </a>
           <div className="serif col-span-2 text-right text-[12.5px] leading-tight text-ink-2 italic md:col-span-1 md:text-[15px]">
-            <span className="md:hidden">{longDate(now).split(', ').slice(1).join(', ')}</span>
-            <span className="hidden md:inline">{longDate(now)}</span>
-            <span className="kicker mt-1 block not-italic">The creator exchange</span>
+            {VENUE ? (
+              <>
+                <span className="md:hidden">{longDate(now).split(', ').slice(1).join(', ')}</span>
+                <span className="hidden md:inline">{longDate(now)}</span>
+                <span className="kicker mt-1 block not-italic">The creator exchange</span>
+              </>
+            ) : (
+              'The creator exchange'
+            )}
           </div>
         </div>
         <div className="double-rule" />
