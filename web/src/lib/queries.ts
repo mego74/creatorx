@@ -16,6 +16,9 @@ export function invalidate(qc: QueryClient, keys: readonly string[]): void {
   for (const key of keys) void qc.invalidateQueries({ queryKey: [key] })
 }
 
+/** Which markets the site runs. It does not change while the page is open. */
+export const useSite = () => useQuery({ queryKey: ['site'], queryFn: api.site, staleTime: Infinity })
+
 export function useMarket() {
   return useQuery({
     queryKey: ['market'],

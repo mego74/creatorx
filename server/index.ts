@@ -1,10 +1,8 @@
 import { serve } from '@hono/node-server'
 import { loadConfig } from './config'
 import { StartupError } from './errors'
-import { createApp } from './http/app'
-import { ensureAdmin, pruneSessions } from './http/auth'
 import { configureLogger, log } from './logger'
-import { startPlatform } from './platform'
+import { startSite } from './site'
 
 /** Something the person running this can fix (bad settings, the data folder already in use) is said plainly. */
 function refuseToStart(err: unknown): never {
@@ -22,29 +20,19 @@ const config = (() => {
 })()
 configureLogger(config.logLevel, config.env === 'production')
 
-const platform = await startPlatform(config).catch(refuseToStart)
-const { app, close } = createApp(platform)
-await pruneSessions(platform.db)
+const site = await startSite(config).catch(refuseToStart)
 
-if (config.admin) {
-  // The way into the operations console when demo sign-ins are off.
-  const outcome = await ensureAdmin(platform.ex, config.admin)
-  log.info('operations account ready', { email: config.admin.email, outcome })
-  if (outcome === 'promoted') {
-    log.warn('an account with the operations email already existed: it was taken over and its sessions were ended', {
-      email: config.admin.email,
-    })
-  }
+if (config.venues.includes('real') && !config.admin) {
+  log.warn('the real market has no operations account: nobody can check or approve a creator. Set ADMIN_EMAIL and ADMIN_PASSWORD.')
 }
 
 const server = serve(
-  { fetch: app.fetch, port: config.port, hostname: config.env === 'production' ? '0.0.0.0' : '127.0.0.1' },
+  { fetch: site.app.fetch, port: config.port, hostname: config.env === 'production' ? '0.0.0.0' : '127.0.0.1' },
   (info) => {
     log.info('CreatorX is up', {
       port: info.port,
-      db: platform.db.kind,
-      demo: config.demoMode,
-      market: config.sim.enabled ? `1 day ≈ ${config.sim.secondsPerDay}s` : 'real time',
+      demo: site.venue('demo') ? `${site.venue('demo')!.platform.db.kind} database, 1 day ≈ ${config.sim.secondsPerDay}s` : 'off',
+      real: site.venue('real') ? `${site.venue('real')!.platform.db.kind} database, real time` : 'off',
     })
   },
 )
@@ -63,8 +51,7 @@ async function shutdown(signal: string, code = 0): Promise<void> {
       // Open event streams never end on their own.
       ;(server as unknown as { closeAllConnections?: () => void }).closeAllConnections?.()
     })
-    close()
-    await platform.stop()
+    await site.stop()
   } catch (err) {
     log.error('error during shutdown', { error: String(err) })
     code = 1

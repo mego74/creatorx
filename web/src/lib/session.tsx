@@ -66,7 +66,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const refresh = useCallback(async () => {
     // A different person is now signed in: nothing cached about "me" is true any more.
-    qc.removeQueries({ predicate: (query) => query.queryKey[0] !== 'session' && query.queryKey[0] !== 'market' })
+    qc.removeQueries({ predicate: (query) => !['session', 'market', 'site'].includes(String(query.queryKey[0])) })
     await qc.invalidateQueries()
     reconnectStream()
   }, [qc])

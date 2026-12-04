@@ -16,7 +16,8 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm run test && npm run build",
-    "reset": "rm -rf data"
+    "reset": "rm -rf data/demo",
+    "reset:all": "rm -rf data"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.1",

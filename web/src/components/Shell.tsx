@@ -6,10 +6,12 @@ import { fmtBps, fmtUsd } from '@shared/format'
 import type { SecuritySummary } from '@shared/types'
 import { api } from '@/lib/api'
 import { useClock, useQuote, useSimNow, useStreamStatus } from '@/lib/live'
-import { useMarket, useNotifications, usePortfolio } from '@/lib/queries'
+import { useMarket, useNotifications, usePortfolio, useSite } from '@/lib/queries'
 import { useSession } from '@/lib/session'
 import { cn, longDate, relativeDay } from '@/lib/util'
+import { VENUE, VENUE_NAME, venueHref } from '@/lib/venue'
 import { PatternDefs } from './charts'
+import { MarketLink } from './MarketLink'
 import { Seal } from './Seal'
 import { SignInSheet } from './SignInSheet'
 import { Stamp } from './ui'
@@ -20,13 +22,13 @@ function TapeItem({ s }: { s: SecuritySummary }) {
   const q = useQuote(s.ticker, s.priceCents)
   const bps = s.prevCloseCents > 0 ? Math.round((q.price / s.prevCloseCents - 1) * 10_000) : 0
   return (
-    <Link to={`/c/${s.ticker}`} className="num inline-flex items-center gap-2 px-4 text-[11.5px] hover:underline">
+    <MarketLink to={`/c/${s.ticker}`} className="num inline-flex items-center gap-2 px-4 text-[11.5px] hover:underline">
       <span className="font-semibold tracking-wide">{s.ticker}</span>
       <span>{fmtUsd(q.price)}</span>
       <span className={bps > 0 ? 'text-[#5fe0a5]' : bps < 0 ? 'text-[#ff8f7c]' : 'opacity-60'}>
         {bps > 0 ? '▲' : bps < 0 ? '▼' : '◆'} {fmtBps(Math.abs(bps))}
       </span>
-    </Link>
+    </MarketLink>
   )
 }
 
@@ -231,16 +233,46 @@ function LiveBadge() {
       </span>
     )
   }
+  // A day that lasts a day is real time: the real market, with no fast-forward.
+  if (clock.secondsPerDay >= 86_400) {
+    return (
+      <span className="inline-flex items-center gap-1.5" title="This market runs in real time. Nobody here is simulated.">
+        <i className="blink size-1.5 rounded-full bg-up" />
+        Market open <span className="hidden sm:inline">· real time</span>
+      </span>
+    )
+  }
   return (
     <span className="inline-flex items-center gap-1.5" title="This is a simulated market running on accelerated time.">
       <i className="blink size-1.5 rounded-full bg-up" />
-      Market open <span className="hidden sm:inline">· one day every {clock.secondsPerDay}s</span>
+      {VENUE ? 'Market open' : 'Demo market open'} <span className="hidden sm:inline">· one day every {clock.secondsPerDay}s</span>
     </span>
   )
 }
 
+/** The two markets, side by side. Crossing over reloads the page: they share nothing. */
+function VenueSwitch({ className }: { className?: string }) {
+  const { data: site } = useSite()
+  const venues = site?.venues ?? (['demo', 'real'] as const)
+  if (venues.length < 2) return null
+  return (
+    <div className={cn('seg', className)} role="navigation" aria-label="Demo or real market">
+      {venues.map((v) => (
+        <a
+          key={v}
+          href={venueHref(v)}
+          aria-current={VENUE === v ? 'page' : undefined}
+          title={v === 'demo' ? 'Play money, invented creators, a fast clock' : 'Your own account, checked creators, real time'}
+        >
+          {VENUE_NAME[v]}
+        </a>
+      ))}
+    </div>
+  )
+}
+
 function AccountMenu() {
-  const { user, logout, openSignIn } = useSession()
+  const { user, session, logout, openSignIn } = useSession()
   const { data: pf } = usePortfolio()
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
@@ -257,11 +289,13 @@ function AccountMenu() {
   if (!user) {
     return (
       <div className="flex items-center gap-2">
-        <button className="btn btn-ghost btn-sm hidden sm:inline-flex" onClick={() => openSignIn()}>
-          Sign in
-        </button>
+        {!session.demoMode && (
+          <button className="btn btn-ghost btn-sm hidden sm:inline-flex" onClick={() => openSignIn()}>
+            Sign in
+          </button>
+        )}
         <button className="btn btn-ink btn-sm" onClick={() => openSignIn()}>
-          Get paper money
+          {session.demoMode ? 'Get play money' : 'Open an account'}
         </button>
       </div>
     )
@@ -282,7 +316,7 @@ function AccountMenu() {
           <div className="card-ink pop absolute top-10 right-0 z-50 w-56 py-1.5" role="menu">
             <div className="border-b border-rule px-3.5 pt-1 pb-2.5">
               <div className="truncate text-[13.5px] font-semibold">{user.displayName}</div>
-              <div className="kicker mt-0.5">{user.role === 'admin' ? 'Operations' : user.isGuest ? 'Guest · paper account' : (user.email ?? 'Paper account')}</div>
+              <div className="kicker mt-0.5">{user.role === 'admin' ? 'Operations' : user.isGuest ? 'Guest · play account' : (user.email ?? 'Paper account')}</div>
             </div>
             {[
               { to: '/portfolio', label: 'Portfolio', icon: Briefcase },
@@ -312,6 +346,9 @@ function AccountMenu() {
   )
 }
 
+/** What the red stamp beside the title says: which edition of the paper this is. */
+const EDITION = { demo: 'Demo · play money', real: 'Real creators · paper money', home: 'Paper money edition' } as const
+
 function Masthead() {
   const { user } = useSession()
   const now = useSimNow(1000)
@@ -333,12 +370,12 @@ function Masthead() {
         <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 py-3 md:py-4">
           <div className="hidden md:block">
             <Stamp tone="down" tilt={-4}>
-              Paper money edition
+              {EDITION[VENUE ?? 'home']}
             </Stamp>
           </div>
-          <Link to="/" className="display col-start-1 text-[34px] md:col-start-2 md:text-[58px]" aria-label="CreatorX home">
+          <a href="/" className="display col-start-1 text-[34px] md:col-start-2 md:text-[58px]" aria-label="CreatorX first page">
             Creator<span className="text-accent italic">X</span>
-          </Link>
+          </a>
           <div className="serif col-span-2 text-right text-[12.5px] leading-tight text-ink-2 italic md:col-span-1 md:text-[15px]">
             <span className="md:hidden">{longDate(now).split(', ').slice(1).join(', ')}</span>
             <span className="hidden md:inline">{longDate(now)}</span>
@@ -351,7 +388,8 @@ function Masthead() {
       <div className="sticky top-0 z-40 border-b border-rule-2 bg-paper/92 backdrop-blur-sm">
         <div className="mx-auto flex h-12 w-full max-w-[1240px] items-center justify-between gap-3 px-4 md:px-6">
           <nav className="hidden items-center gap-1 md:flex" aria-label="Main">
-            {NAV.map((item) => (
+            <VenueSwitch className="mr-3" />
+            {(VENUE ? NAV : []).map((item) => (
               <NavLink
                 key={item.to}
                 to={item.to}
@@ -365,19 +403,24 @@ function Masthead() {
                 {item.label}
               </NavLink>
             ))}
-            {user?.role === 'admin' && (
+            {VENUE && user?.role === 'admin' && (
               <NavLink to="/ops" className={({ isActive }) => cn('px-3 py-3.5 text-[13.5px] font-semibold', isActive ? 'text-ink' : 'text-ink-3 hover:text-ink')}>
                 Ops desk
               </NavLink>
             )}
           </nav>
-          <Link to="/" className="display text-[22px] md:hidden">
-            C<span className="text-accent italic">X</span>
-          </Link>
-          <div className="flex items-center gap-2">
-            <SearchBox />
-            <AccountMenu />
+          <div className="flex items-center gap-2.5 md:hidden">
+            <a href="/" className="display text-[22px]" aria-label="CreatorX first page">
+              C<span className="text-accent italic">X</span>
+            </a>
+            <VenueSwitch />
           </div>
+          {VENUE && (
+            <div className="flex items-center gap-2">
+              <SearchBox />
+              <AccountMenu />
+            </div>
+          )}
         </div>
       </div>
     </>
@@ -386,6 +429,7 @@ function Masthead() {
 
 function MobileTabs() {
   const { user, openSignIn } = useSession()
+  if (!VENUE) return null
   return (
     <nav className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t-[1.5px] border-ink bg-paper pb-[env(safe-area-inset-bottom)] md:hidden" aria-label="Main">
       {NAV.map((item) => (
@@ -427,35 +471,52 @@ function Footer() {
             Creator<span className="text-accent italic">X</span>
           </div>
           <p className="mt-2 max-w-md">
-            A working exchange for creator revenue shares, running on paper money. Every creator, price and payout here is simulated. Nothing on this site is an
-            offer to sell, or a solicitation to buy, any security.
+            {VENUE === 'real'
+              ? 'A working exchange for creator revenue shares, running on paper money. The creators here are real and checked before they list; no money changes hands yet. '
+              : 'A working exchange for creator revenue shares, running on paper money. In the demo every creator, price and payout is simulated. '}
+            Nothing on this site is an offer to sell, or a solicitation to buy, any security.
           </p>
         </div>
         <div>
-          <div className="kicker mb-2">The exchange</div>
-          <ul className="space-y-1">
-            <li>
-              <Link className="hover:underline" to="/markets">
-                Markets
-              </Link>
-            </li>
-            <li>
-              <Link className="hover:underline" to="/offerings">
-                Offerings
-              </Link>
-            </li>
-            <li>
-              <Link className="hover:underline" to="/studio">
-                List your revenue
-              </Link>
-            </li>
-          </ul>
+          <div className="kicker mb-2">{VENUE ? VENUE_NAME[VENUE] : 'Two ways in'}</div>
+          {VENUE ? (
+            <ul className="space-y-1">
+              <li>
+                <Link className="hover:underline" to="/markets">
+                  Markets
+                </Link>
+              </li>
+              <li>
+                <Link className="hover:underline" to="/offerings">
+                  Offerings
+                </Link>
+              </li>
+              <li>
+                <Link className="hover:underline" to="/studio">
+                  List your revenue
+                </Link>
+              </li>
+            </ul>
+          ) : (
+            <ul className="space-y-1">
+              <li>
+                <a className="hover:underline" href={venueHref('demo')}>
+                  The demo: play money, invented creators
+                </a>
+              </li>
+              <li>
+                <a className="hover:underline" href={venueHref('real')}>
+                  The real market: your account, checked creators
+                </a>
+              </li>
+            </ul>
+          )}
         </div>
         <div>
           <div className="kicker mb-2">How to read it</div>
           <p>
-            Prices move with a simulated market. A share pays a slice of the creator’s revenue every month until its contract ends, so judge it on{' '}
-            <em>total return</em>: price plus payouts.
+            {VENUE === 'real' ? 'Prices are whatever buyers and sellers here agree.' : 'Prices move with a simulated market.'} A share pays a slice of the creator’s
+            revenue every month until its contract ends, so judge it on <em>total return</em>: price plus payouts.
           </p>
         </div>
       </div>
@@ -483,7 +544,7 @@ export function Shell() {
       </main>
       <Footer />
       <MobileTabs />
-      <SignInSheet />
+      {VENUE && <SignInSheet />}
     </div>
   )
 }

@@ -17,7 +17,7 @@ const KIND: Record<string, string> = {
 }
 
 export function WalletPage() {
-  const { user } = useSession()
+  const { user, session } = useSession()
   const { data: w, error, refetch } = useWallet()
   const deposit = useDeposit()
   const toast = useToast()
@@ -60,7 +60,7 @@ export function WalletPage() {
                 <Line label="Buying power" value={fmtUsd(w.buyingPowerCents)} strong />
                 <Line label="Reserved by open orders" value={fmtUsd(w.heldCents)} />
                 <Line label="In escrow for offerings" value={fmtUsd(w.escrowCents)} />
-                <Line label="Paper money added, all time" value={fmtUsd(w.depositedCents)} />
+                <Line label={session.topUps ? 'Paper money added, all time' : 'Paper money you started with'} value={fmtUsd(w.depositedCents)} />
               </div>
               <div className="mt-5">
                 <Stamp tone="down" tilt={-2}>
@@ -111,41 +111,60 @@ export function WalletPage() {
         </div>
 
         <aside className="enter min-w-0" style={{ animationDelay: '60ms' }}>
-          <div className="ticket-wrap lg:sticky lg:top-[68px]">
-            <div className="ticket">
-              <div className="kicker">Add paper money</div>
-              <label className="mt-3 block">
-                <span className="kicker">Amount</span>
-                <div className="relative mt-1">
-                  <span className="num pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-ink-3">$</span>
-                  <input
-                    className="field num pl-6 text-[17px]"
-                    inputMode="decimal"
-                    value={amount}
-                    onChange={(e) => setAmount(e.target.value.replace(/[^\d.]/g, '').slice(0, 8))}
-                    aria-label="Amount in dollars"
-                  />
-                </div>
-              </label>
-              <div className="mt-2 flex flex-wrap gap-1">
-                {[1000, 5000, 10000, 25000].map((n) => (
-                  <button key={n} className="chip h-6 px-2 text-[11px]" onClick={() => setAmount(String(n))}>
-                    {fmtUsd(n * 100, { decimals: 0 })}
-                  </button>
-                ))}
+          {!session.topUps ? (
+            <div className="ticket-wrap lg:sticky lg:top-[68px]">
+              <div className="ticket">
+                <div className="kicker">A fixed stake</div>
+                <div className="figure mt-3 text-[40px]">{fmtUsd(session.startingCashCents, { decimals: 0 })}</div>
+                <p className="mt-3 text-[13px] leading-relaxed text-ink-2">
+                  Every account starts with the same amount and nobody can add more. What you have now is what you made of it: trades, fees and the payouts your
+                  shares earned.
+                </p>
+                <div className="tear" />
+                <p className="text-[11.5px] leading-relaxed text-ink-3">
+                  {session.venue === 'demo'
+                    ? 'Spent it all? A new play account is one click away after you sign out.'
+                    : 'It is paper money. Real deposits would arrive here from a bank through a payments partner.'}
+                </p>
               </div>
-              <div className="tear" />
-              <Line label="New balance" value={fmtUsd(w.cashCents + (problem ? 0 : cents))} strong />
-              {problem && cents > 0 && <p className="mt-2 text-[12.5px] text-down">{problem}</p>}
-              <button className="btn btn-ink btn-lg mt-3.5 w-full" disabled={deposit.isPending || problem !== null} onClick={add}>
-                {deposit.isPending ? 'Adding…' : `Add ${fmtUsd(cents)}`}
-              </button>
-              <p className="mt-3 text-[11.5px] leading-relaxed text-ink-3">
-                It is play money, capped at {fmtUsd(w.depositLimitCents, { decimals: 0 })} per account so leaderboards stay honest. Real deposits would arrive here from a bank
-                through a payments partner.
-              </p>
             </div>
-          </div>
+          ) : (
+            <div className="ticket-wrap lg:sticky lg:top-[68px]">
+              <div className="ticket">
+                <div className="kicker">Add paper money</div>
+                <label className="mt-3 block">
+                  <span className="kicker">Amount</span>
+                  <div className="relative mt-1">
+                    <span className="num pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-ink-3">$</span>
+                    <input
+                      className="field num pl-6 text-[17px]"
+                      inputMode="decimal"
+                      value={amount}
+                      onChange={(e) => setAmount(e.target.value.replace(/[^\d.]/g, '').slice(0, 8))}
+                      aria-label="Amount in dollars"
+                    />
+                  </div>
+                </label>
+                <div className="mt-2 flex flex-wrap gap-1">
+                  {[1000, 5000, 10000, 25000].map((n) => (
+                    <button key={n} className="chip h-6 px-2 text-[11px]" onClick={() => setAmount(String(n))}>
+                      {fmtUsd(n * 100, { decimals: 0 })}
+                    </button>
+                  ))}
+                </div>
+                <div className="tear" />
+                <Line label="New balance" value={fmtUsd(w.cashCents + (problem ? 0 : cents))} strong />
+                {problem && cents > 0 && <p className="mt-2 text-[12.5px] text-down">{problem}</p>}
+                <button className="btn btn-ink btn-lg mt-3.5 w-full" disabled={deposit.isPending || problem !== null} onClick={add}>
+                  {deposit.isPending ? 'Adding…' : `Add ${fmtUsd(cents)}`}
+                </button>
+                <p className="mt-3 text-[11.5px] leading-relaxed text-ink-3">
+                  It is play money, capped at {fmtUsd(w.depositLimitCents, { decimals: 0 })} per account so leaderboards stay honest. Real deposits would arrive here from a bank
+                  through a payments partner.
+                </p>
+              </div>
+            </div>
+          )}
         </aside>
       </div>
     </div>

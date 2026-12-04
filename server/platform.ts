@@ -9,7 +9,7 @@ import { log } from './logger'
 import { getState, setState } from './sim/calendar'
 import { MarketSim } from './sim/market'
 import { Scheduler } from './sim/scheduler'
-import { seedWorld, type House } from './sim/seed'
+import { seedEmpty, seedWorld, type House } from './sim/seed'
 
 const IDLE_PAUSE_MS = 45_000
 const REAL_TIME = 86_400
@@ -29,10 +29,16 @@ export interface Platform {
   stop(): Promise<void>
 }
 
-export async function startPlatform(config: Config, opts: { now?: Date; start?: boolean } = {}): Promise<Platform> {
+export interface StartOptions {
+  now?: Date
+  start?: boolean
+}
+
+export async function startPlatform(config: Config, opts: StartOptions = {}): Promise<Platform> {
   const db = await openDb(config)
-  if (config.env === 'production' && db.kind === 'embedded') {
-    log.warn('running on the embedded database: fine for a demo, but it is not safe against power loss. Set DATABASE_URL for anything that matters.')
+  // The demo can be reset at any time, so the embedded database is all it needs. Real accounts deserve better.
+  if (config.env === 'production' && db.kind === 'embedded' && config.venue !== 'demo') {
+    log.warn('the real market is running on the embedded database, which is not safe against power loss. Set DATABASE_URL for anything that matters.')
   }
   const applied = await migrate(db)
   if (applied.length > 0) log.info('database migrated', { applied })
@@ -41,8 +47,13 @@ export async function startPlatform(config: Config, opts: { now?: Date; start?: 
   let simStart: Date
   if (!house) {
     simStart = opts.now ?? new Date()
-    log.info('first boot: building the demo market (a few seconds)…')
-    house = await seedWorld(db, config, simStart)
+    if (config.invented) {
+      log.info('building the demo market (a few seconds)…')
+      house = await seedWorld(db, config, simStart)
+    } else {
+      // The real market starts empty: no invented creators, no simulated traders.
+      house = await seedEmpty(db, simStart)
+    }
   } else {
     const saved = await getState<{ simTime: string }>(db, 'clock')
     simStart = saved ? new Date(saved.simTime) : new Date()
@@ -54,10 +65,13 @@ export async function startPlatform(config: Config, opts: { now?: Date; start?: 
       )
     )[0]?.t
     if (latest && latest > simStart) {
-      log.warn('the saved market clock was behind the ledger; resuming from the last entry', {
-        saved: simStart.toISOString(),
-        resumed: latest.toISOString(),
-      })
+      // In real time this is the normal case, not a symptom: the clock is the wall clock, set just below.
+      if (config.sim.enabled) {
+        log.warn('the saved market clock was behind the ledger; resuming from the last entry', {
+          saved: simStart.toISOString(),
+          resumed: latest.toISOString(),
+        })
+      }
       simStart = latest
     }
   }
@@ -71,7 +85,8 @@ export async function startPlatform(config: Config, opts: { now?: Date; start?: 
   const clock = new SimClock(simStart, config.sim.enabled ? config.sim.secondsPerDay : REAL_TIME)
   const bus = new Bus()
   const ex = new Exchange(db, clock, config, bus)
-  const sim = config.sim.enabled ? new MarketSim(ex, house, config.sim.seed) : null
+  // Simulated traders need the invented house accounts; a market without them has none.
+  const sim = config.sim.enabled && config.invented ? new MarketSim(ex, house, config.sim.seed) : null
   if (sim) await sim.start()
   const scheduler = new Scheduler(ex, clock, sim, config, calendar?.lastDay)
 

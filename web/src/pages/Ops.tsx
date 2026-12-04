@@ -375,7 +375,7 @@ function Invitations({ invites, inviteOnly, onDone }: { invites: InviteView[]; i
 }
 
 export function Ops() {
-  const { user, session, demo } = useSession()
+  const { user, session, demo, openSignIn } = useSession()
   const admin = user?.role === 'admin'
   const qc = useQueryClient()
   const toast = useToast()
@@ -391,9 +391,13 @@ export function Ops() {
         <Empty
           title="The operations desk is for staff."
           action={
-            session.demoMode ? (
+            session.demoOps ? (
               <button className="btn btn-ink" onClick={() => void demo('ops')}>
                 Sign in to the demo desk
+              </button>
+            ) : !user && !session.demoMode ? (
+              <button className="btn btn-ink" onClick={() => openSignIn('Staff sign in with their operations account')}>
+                Sign in
               </button>
             ) : undefined
           }
@@ -523,26 +527,36 @@ export function Ops() {
             </p>
           </section>
 
-          <section className="enter" style={{ animationDelay: '180ms' }}>
-            <SectionHead kicker={data.clock.paused ? 'Paused' : `Running · a day every ${data.clock.secondsPerDay}s`} title="Market clock">
-              <button className="btn btn-sm" onClick={() => void clock({ paused: !data.clock.paused })}>
-                {data.clock.paused ? <Play size={13} /> : <Pause size={13} />}
-                {data.clock.paused ? 'Resume' : 'Pause'}
-              </button>
-            </SectionHead>
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <span className="kicker mr-1">Seconds per market day</span>
-              {SPEEDS.map((s) => (
-                <button key={s} className="chip num" aria-pressed={data.clock.secondsPerDay === s} onClick={() => void clock({ secondsPerDay: s })}>
-                  {s}s
+          {session.realTime ? (
+            <section className="enter" style={{ animationDelay: '180ms' }}>
+              <SectionHead kicker="Running · real time" title="Market clock" />
+              <p className="mt-2 text-[12px] leading-relaxed text-ink-3">
+                Market time is {shortDateYear(data.clock.simTime)}. This market runs on the calendar: a day lasts a day, months close when they end, and the clock cannot
+                be paused or sped up.
+              </p>
+            </section>
+          ) : (
+            <section className="enter" style={{ animationDelay: '180ms' }}>
+              <SectionHead kicker={data.clock.paused ? 'Paused' : `Running · a day every ${data.clock.secondsPerDay}s`} title="Market clock">
+                <button className="btn btn-sm" onClick={() => void clock({ paused: !data.clock.paused })}>
+                  {data.clock.paused ? <Play size={13} /> : <Pause size={13} />}
+                  {data.clock.paused ? 'Resume' : 'Pause'}
                 </button>
-              ))}
-            </div>
-            <p className="mt-2 text-[12px] leading-relaxed text-ink-3">
-              Market time is {shortDateYear(data.clock.simTime)}. The demo runs on accelerated time so payouts, offerings and maturities happen while you watch; it also pauses by
-              itself when nobody is connected.
-            </p>
-          </section>
+              </SectionHead>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <span className="kicker mr-1">Seconds per market day</span>
+                {SPEEDS.map((s) => (
+                  <button key={s} className="chip num" aria-pressed={data.clock.secondsPerDay === s} onClick={() => void clock({ secondsPerDay: s })}>
+                    {s}s
+                  </button>
+                ))}
+              </div>
+              <p className="mt-2 text-[12px] leading-relaxed text-ink-3">
+                Market time is {shortDateYear(data.clock.simTime)}. The demo runs on accelerated time so payouts, offerings and maturities happen while you watch; it pauses
+                by itself when nobody is connected.
+              </p>
+            </section>
+          )}
         </div>
       </div>
 

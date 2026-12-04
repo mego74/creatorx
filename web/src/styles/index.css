@@ -317,6 +317,31 @@
     background: var(--ink);
     color: var(--paper);
   }
+  /* The same control made of links: the switch between the demo and the real market. */
+  .seg > a {
+    display: inline-flex;
+    align-items: center;
+    height: 28px;
+    padding: 0 11px;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    color: var(--ink-2);
+    transition:
+      background-color 0.12s,
+      color 0.12s;
+  }
+  .seg > a + a {
+    border-left: 1.5px solid var(--ink);
+  }
+  .seg > a:hover {
+    color: var(--ink);
+    background: var(--paper-2);
+  }
+  .seg > a[aria-current='page'] {
+    background: var(--ink);
+    color: var(--paper);
+  }
 
   /* ----------------------------------------------------------- inputs -- */
   .field {

@@ -6,10 +6,12 @@ import { dayLabel } from '@shared/time'
 import type { NewsItem, SecuritySummary } from '@shared/types'
 import { LineChart, Spark } from '@/components/charts'
 import { Delta, LiveDelta, LivePrice } from '@/components/Price'
-import { CreatorLine, ErrorNote, PageSkeleton, RangeTabs, SectionHead, Stat } from '@/components/ui'
+import { CreatorLine, Empty, ErrorNote, PageSkeleton, RangeTabs, SectionHead, Stat } from '@/components/ui'
 import { useLiveNews, useSimNow } from '@/lib/live'
 import { useMarket, useOfferings } from '@/lib/queries'
+import { useSession } from '@/lib/session'
 import { cn, daysUntil, relativeDay } from '@/lib/util'
+import { venueHref } from '@/lib/venue'
 
 const NEWS_LABEL: Record<string, string> = {
   distribution: 'Payout',
@@ -97,9 +99,51 @@ function Grade({ grade }: { grade: string }) {
   return <span className="num inline-grid h-6 min-w-7 place-items-center border border-ink px-1 text-[11.5px] font-semibold">{grade}</span>
 }
 
+/** A market nobody has listed on yet: the real one, until its first creator has been checked and funded. */
+function NothingListed({ offeringsOpen }: { offeringsOpen: number }) {
+  return (
+    <div className="py-10 md:py-16">
+      <div className="mx-auto max-w-2xl">
+        <div className="kicker">The real market</div>
+        <h1 className="mt-2 text-[38px] leading-[1.05] md:text-[54px]">No creators are listed yet.</h1>
+        <p className="serif mt-5 text-[19px] leading-snug text-ink-2">
+          Nothing here is invented. A creator is listed only after their channel, their revenue, a signed agreement and the way their share is collected have all
+          been checked, and after their offering has been funded.
+        </p>
+        <div className="mt-7 border-t-[1.5px] border-ink text-[14.5px]">
+          {[
+            ['Want to invest', offeringsOpen > 0 ? 'An offering is open now: back it before it lists' : 'Open an account now and be ready when the first creator lists'],
+            ['A creator', 'Apply in the Studio. It shows what the money will cost you before you commit'],
+            ['Just looking', 'The demo has eighteen invented creators, play money and a fast clock'],
+          ].map(([k, v]) => (
+            <div key={k} className="flex items-baseline justify-between gap-6 border-b border-rule py-3">
+              <span className="kicker shrink-0">{k}</span>
+              <span className="text-right">{v}</span>
+            </div>
+          ))}
+        </div>
+        <div className="mt-7 flex flex-wrap gap-3">
+          {offeringsOpen > 0 && (
+            <Link className="btn btn-ink btn-lg" to="/offerings">
+              See the open offering
+            </Link>
+          )}
+          <Link className={offeringsOpen > 0 ? 'btn btn-lg' : 'btn btn-ink btn-lg'} to="/studio">
+            Apply as a creator
+          </Link>
+          <a className="btn btn-lg" href={venueHref('demo')}>
+            Try the demo
+          </a>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export function Markets() {
   const { data, error, refetch } = useMarket()
   const { data: offerings } = useOfferings()
+  const { session } = useSession()
   const navigate = useNavigate()
   const now = useSimNow(10_000)
   const [range, setRange] = useState<'3M' | '6M' | '1Y'>('6M')
@@ -132,6 +176,17 @@ export function Markets() {
   const first = index[0]?.value ?? last
   const month = data.index[Math.max(0, data.index.length - 31)]?.value ?? last
   const live = (offerings ?? []).filter((o) => o.status === 'live')
+
+  // A market with nothing on it has no index, no movers and no table worth drawing.
+  if (data.securities.length === 0) {
+    return session.venue === 'demo' ? (
+      <div className="py-16">
+        <Empty title="The demo market is being set up.">It will be back in a moment.</Empty>
+      </div>
+    ) : (
+      <NothingListed offeringsOpen={live.length} />
+    )
+  }
 
   const th = (key: SortKey, label: string, className = '', hint?: string) => (
     <th className={cn('r', className)} aria-sort={sort.key === key ? (sort.dir === 1 ? 'ascending' : 'descending') : undefined} title={hint}>
@@ -313,7 +368,8 @@ export function Markets() {
         )}
         <p className="mt-5 max-w-3xl text-[12px] leading-relaxed text-ink-3">
           A revenue share pays out and then ends, so its price tends to fall as the contract runs down. <strong className="font-semibold text-ink-2">Implied return</strong> accounts
-          for that; price change alone does not. All figures are simulated and none of this is investment advice.
+          for that; price change alone does not.{' '}
+          {session.realTime ? 'Revenue figures are stated by each creator and confirmed by staff.' : 'All figures are simulated.'} None of this is investment advice.
         </p>
       </section>
     </div>

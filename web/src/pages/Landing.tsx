@@ -1,16 +1,18 @@
+import { useQuery } from '@tanstack/react-query'
 import { ArrowRight } from 'lucide-react'
-import { useMemo } from 'react'
-import { Link, useNavigate } from 'react-router'
-import { fmtBps, fmtInt, fmtUsd } from '@shared/format'
+import { useMemo, useState, type ReactNode } from 'react'
+import { fmtBps, fmtInt, fmtUsd, plural } from '@shared/format'
 import { investorPool } from '@shared/money'
 import type { SecuritySummary } from '@shared/types'
 import { Certificate, centsPerTenThousand, sharePercent } from '@/components/Certificate'
 import { Spark } from '@/components/charts'
+import { MarketLink } from '@/components/MarketLink'
 import { LiveDelta, LivePrice } from '@/components/Price'
 import { CreatorLine, Skeleton, Stamp } from '@/components/ui'
-import { useMarket } from '@/lib/queries'
+import { api } from '@/lib/api'
+import { useMarket, useSite } from '@/lib/queries'
 import { useSession } from '@/lib/session'
-import { useToast } from '@/lib/toast'
+import { venueHref } from '@/lib/venue'
 
 const STEPS = [
   {
@@ -30,35 +32,72 @@ const STEPS = [
   },
 ]
 
+/** One of the two ways in, as a boxed item on the page. */
+function Door({
+  stamp,
+  tone,
+  title,
+  lede,
+  points,
+  children,
+}: {
+  stamp: string
+  tone: 'down' | 'ink'
+  title: string
+  lede: string
+  points: [string, string][]
+  children: ReactNode
+}) {
+  return (
+    <div className="card-ink flex flex-col p-6 md:p-8">
+      <div className="flex items-start justify-between gap-4">
+        <h3 className="text-[30px] leading-none md:text-[38px]">{title}</h3>
+        <Stamp tone={tone} tilt={3} className="shrink-0 text-[10px]">
+          {stamp}
+        </Stamp>
+      </div>
+      <p className="serif mt-3 text-[17px] leading-snug text-ink-2">{lede}</p>
+      <ul className="mt-5 flex-1 border-t border-ink text-[14px]">
+        {points.map(([k, v]) => (
+          <li key={k} className="flex items-baseline justify-between gap-4 border-b border-rule py-2.5">
+            <span className="kicker shrink-0">{k}</span>
+            <span className="text-right">{v}</span>
+          </li>
+        ))}
+      </ul>
+      <div className="mt-6 flex flex-wrap items-center gap-3">{children}</div>
+    </div>
+  )
+}
+
 export function Landing() {
+  // The first page belongs to neither market. Its prices, and the session below, are the demo's.
   const { data } = useMarket()
-  const { user, session, openSignIn, guest, demo } = useSession()
-  const navigate = useNavigate()
-  const toast = useToast()
+  const { data: site } = useSite()
+  const { user, session, guest } = useSession()
+  const [starting, setStarting] = useState(false)
+
+  const hasDemo = site?.venues.includes('demo') ?? true
+  const hasReal = site?.venues.includes('real') ?? true
+  const real = useQuery({ queryKey: ['real-market'], queryFn: api.realMarket, enabled: hasReal && hasDemo, staleTime: 60_000 })
+  const realListed = real.data ? real.data.securities.filter((s) => s.status === 'trading').length : null
 
   const trading = useMemo(() => (data?.securities ?? []).filter((s) => s.status === 'trading'), [data])
   const featured = useMemo(() => [...trading].sort((a, b) => b.score - a.score)[0], [trading])
   const board = useMemo(() => [...trading].sort((a, b) => b.marketCapCents - a.marketCapCents).slice(0, 6), [trading])
   const cash = fmtUsd(session.startingCashCents, { decimals: 0 })
+  // A site that runs only the real market has nothing to show off until its first creator lists.
+  const nothingToShow = data !== undefined && trading.length === 0
 
-  const start = async () => {
-    if (user) return navigate('/markets')
-    if (!session.demoMode) return openSignIn()
+  /** One click: a play account if there is not one yet, then into the demo. */
+  const startDemo = async () => {
+    setStarting(true)
     try {
-      await guest()
-      toast({ title: `You're in. ${cash} of paper money is ready.`, tone: 'ok' })
-      navigate('/markets')
+      if (!user && session.demoMode) await guest()
     } catch {
-      openSignIn()
+      // The demo offers the same one-click account once you are in it.
     }
-  }
-  const tour = async () => {
-    try {
-      await demo('investor')
-      navigate('/portfolio')
-    } catch {
-      openSignIn()
-    }
+    window.location.assign(venueHref('demo'))
   }
 
   const example = featured
@@ -81,26 +120,31 @@ export function Landing() {
             Creators sell a slice of their future revenue. You buy shares in it, collect a payout every month, and trade them whenever you like.
           </p>
           <div className="mt-8 flex flex-wrap items-center gap-3">
-            <button className="btn btn-ink btn-lg" onClick={() => void start()}>
-              {user ? 'Go to the market' : `Start with ${cash} in paper money`}
-              <ArrowRight size={17} />
-            </button>
-            {!user && session.demoMode && (
-              <button className="btn btn-lg" onClick={() => void tour()}>
-                Tour a demo portfolio
+            {hasDemo ? (
+              <button className="btn btn-ink btn-lg" onClick={() => void startDemo()} disabled={starting}>
+                {starting ? 'Opening the demo…' : user ? 'Back to the demo' : `Try the demo with ${cash}`}
+                <ArrowRight size={17} />
               </button>
+            ) : (
+              <a className="btn btn-ink btn-lg" href={venueHref('real')}>
+                Open the market <ArrowRight size={17} />
+              </a>
             )}
           </div>
           <p className="kicker mt-5 max-w-lg leading-relaxed">
-            A simulated market. Paper money only. Every creator shown is fictional. No sign-up needed.
+            {hasDemo && hasReal
+              ? 'Two ways in: a demo with play money and invented creators, and the real market with your own account. Paper money in both.'
+              : hasDemo
+                ? 'A demo: play money, invented creators, a fast clock. No sign-up needed.'
+                : 'Paper money only. Creators are checked before they list.'}
           </p>
         </div>
 
         <div className="enter relative mx-auto w-full max-w-[400px]" style={{ animationDelay: '120ms' }}>
-          {featured ? (
+          {nothingToShow ? null : featured ? (
             <>
               <div className="absolute inset-0 translate-x-3 translate-y-3 rotate-[4deg] rounded-[3px] border-[1.5px] border-ink bg-paper-2" aria-hidden="true" />
-              <Link to={`/c/${featured.ticker}`} className="relative block rotate-[-1.5deg] transition-transform duration-300 hover:rotate-0">
+              <MarketLink to={`/c/${featured.ticker}`} className="relative block rotate-[-1.5deg] transition-transform duration-300 hover:rotate-0">
                 <Certificate
                   compact
                   terms={{
@@ -116,12 +160,12 @@ export function Landing() {
                   }}
                 />
                 <div className="absolute inset-x-6 -bottom-5 flex items-center justify-between rounded-[3px] border-[1.5px] border-ink bg-ink px-4 py-2.5 text-paper">
-                  <span className="kicker text-paper/60">One share, right now</span>
+                  <span className="kicker text-paper/60">One share, in the demo, right now</span>
                   <span className="flex items-baseline gap-3 text-[15px]">
                     <LivePrice ticker={featured.ticker} fallback={featured.priceCents} className="text-[19px] font-semibold" flash={false} />
                   </span>
                 </div>
-              </Link>
+              </MarketLink>
             </>
           ) : (
             <Skeleton className="h-[420px]" />
@@ -129,37 +173,92 @@ export function Landing() {
         </div>
       </section>
 
-      {/* ----------------------------------------------------------- board */}
+      {/* ------------------------------------------------------- two doors */}
       <section className="mt-6 md:mt-10">
         <div className="double-rule" />
-        <div className="flex items-end justify-between gap-4 py-3">
-          <div>
-            <div className="kicker">Trading now</div>
-            <h2 className="mt-1 text-[26px] md:text-[32px]">Today’s board</h2>
-          </div>
-          <Link to="/markets" className="btn btn-sm">
-            All {trading.length || ''} listings <ArrowRight size={14} />
-          </Link>
+        <div className="py-3">
+          <div className="kicker">Two ways in</div>
+          <h2 className="mt-1 text-[26px] md:text-[32px]">Play with it first, or step onto the real floor.</h2>
         </div>
-        <div className="grid gap-x-10 border-t-[1.5px] border-ink md:grid-cols-2">
-          {(board.length ? board : Array.from<SecuritySummary | null>({ length: 6 }).fill(null)).map((s: SecuritySummary | null, i) =>
-            s ? (
-              <Link key={s.ticker} to={`/c/${s.ticker}`} className="flex items-center justify-between gap-4 border-b border-rule py-3 hover:bg-paper-2">
-                <CreatorLine creator={s.creator} ticker={s.ticker} link={false} />
-                <span className="flex items-center gap-4">
-                  <Spark values={s.spark} className="hidden xs:block" />
-                  <span className="w-[86px] text-right text-[13.5px]">
-                    <LivePrice ticker={s.ticker} fallback={s.priceCents} className="block font-medium" />
-                    <LiveDelta ticker={s.ticker} fallback={s.priceCents} reference={s.prevCloseCents} className="text-[12px]" />
-                  </span>
-                </span>
-              </Link>
-            ) : (
-              <Skeleton key={i} className="my-2 h-11" />
-            ),
+        <div className="grid gap-6 border-t-[1.5px] border-ink pt-6 md:grid-cols-2">
+          {hasDemo && (
+            <Door
+              stamp="Play money"
+              tone="down"
+              title="The demo"
+              lede="Everything works and nothing is at stake. Buy, sell, back an offering and watch the monthly payouts land."
+              points={[
+                ['Your stake', `${cash}, the same for everyone, no top-ups`],
+                ['Creators', `Eighteen invented ones, ${trading.length ? `${trading.length} trading now, ` : ''}each at its own price`],
+                ['The clock', `A market day every ${session.clock.secondsPerDay} seconds`],
+                ['To get in', 'One click. No sign-up.'],
+              ]}
+            >
+              <button className="btn btn-ink btn-lg" onClick={() => void startDemo()} disabled={starting}>
+                {starting ? 'Opening the demo…' : user ? 'Back to the demo' : 'Start the demo'} <ArrowRight size={17} />
+              </button>
+            </Door>
+          )}
+          {hasReal && (
+            <Door
+              stamp="Real creators"
+              tone="ink"
+              title="The real market"
+              lede="Your own account, and only creators who have been checked. Prices are whatever the people here agree."
+              points={[
+                ['Your account', `By email, with ${cash} of paper money`],
+                [
+                  'Creators',
+                  realListed === null ? 'Checked before they list' : realListed === 0 ? 'None listed yet: the first are being checked' : `${plural(realListed, 'creator')} listed`,
+                ],
+                ['The clock', 'Real time. Nobody is simulated.'],
+                ['Money', 'Paper, until a licensed partner is in place'],
+              ]}
+            >
+              <a className="btn btn-ink btn-lg" href={venueHref('real')}>
+                Open the real market <ArrowRight size={17} />
+              </a>
+              <a className="text-[13px] underline underline-offset-2 hover:text-ink" href={venueHref('real', '/studio')}>
+                A creator? Apply to list
+              </a>
+            </Door>
           )}
         </div>
       </section>
+
+      {/* ----------------------------------------------------------- board */}
+      {!nothingToShow && (
+        <section className="mt-16 md:mt-24">
+          <div className="double-rule" />
+          <div className="flex items-end justify-between gap-4 py-3">
+            <div>
+              <div className="kicker">From the demo market · every creator here is invented</div>
+              <h2 className="mt-1 text-[26px] md:text-[32px]">Today’s board</h2>
+            </div>
+            <MarketLink to="/markets" className="btn btn-sm">
+              All {trading.length || ''} listings <ArrowRight size={14} />
+            </MarketLink>
+          </div>
+          <div className="grid gap-x-10 border-t-[1.5px] border-ink md:grid-cols-2">
+            {(board.length ? board : Array.from<SecuritySummary | null>({ length: 6 }).fill(null)).map((s: SecuritySummary | null, i) =>
+              s ? (
+                <MarketLink key={s.ticker} to={`/c/${s.ticker}`} className="flex items-center justify-between gap-4 border-b border-rule py-3 hover:bg-paper-2">
+                  <CreatorLine creator={s.creator} ticker={s.ticker} link={false} />
+                  <span className="flex items-center gap-4">
+                    <Spark values={s.spark} className="hidden xs:block" />
+                    <span className="w-[86px] text-right text-[13.5px]">
+                      <LivePrice ticker={s.ticker} fallback={s.priceCents} className="block font-medium" />
+                      <LiveDelta ticker={s.ticker} fallback={s.priceCents} reference={s.prevCloseCents} className="text-[12px]" />
+                    </span>
+                  </span>
+                </MarketLink>
+              ) : (
+                <Skeleton key={i} className="my-2 h-11" />
+              ),
+            )}
+          </div>
+        </section>
+      )}
 
       {/* ---------------------------------------------------- how it works */}
       <section className="mt-16 md:mt-24">
@@ -182,7 +281,7 @@ export function Landing() {
       {featured && example && (
         <section className="mt-16 grid items-start gap-10 md:mt-24 lg:grid-cols-[1fr_1.1fr]">
           <div>
-            <div className="kicker">The fine print, made large</div>
+            <div className="kicker">The fine print, made large · an invented creator from the demo</div>
             <h2 className="mt-2 text-[32px] md:text-[44px]">So what is one share, exactly?</h2>
             <p className="serif mt-4 text-[18px] leading-snug text-ink-2">
               A fixed fraction of a creator’s revenue for a fixed number of months. Nothing more mysterious than that — and nothing less enforceable than a contract.
@@ -237,12 +336,9 @@ export function Landing() {
               commit, and let your audience fund the next thing.
             </p>
             <div className="mt-6 flex flex-wrap gap-3">
-              <Link to="/studio" className="btn btn-accent btn-lg">
+              <a href={venueHref(hasDemo ? 'demo' : 'real', '/studio')} className="btn btn-accent btn-lg">
                 Price your offering <ArrowRight size={17} />
-              </Link>
-              <Link to="/offerings" className="btn btn-lg">
-                See live offerings
-              </Link>
+              </a>
             </div>
           </div>
           <ul className="space-y-0 self-center border-t border-ink text-[14px]">
@@ -273,8 +369,8 @@ export function Landing() {
           <div className="mt-4 grid gap-6 text-[14px] leading-relaxed text-ink-2 md:grid-cols-2">
             <p>
               <strong className="font-semibold text-ink">It is a complete exchange running on paper money.</strong> The ledger is double-entry, orders match by price
-              and time, offerings settle or refund, and payouts are split to the cent. The creators and the other traders are simulated so the market has something
-              true to price.
+              and time, offerings settle or refund, and payouts are split to the cent. In the demo the creators and the other traders are simulated so the market
+              has something to price. In the real market nobody is: creators are checked one by one, and it is empty until the first of them lists.
             </p>
             <p>
               <strong className="font-semibold text-ink">It is not an offer of securities.</strong> Selling revenue shares to the public for real money needs a

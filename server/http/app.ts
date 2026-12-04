@@ -1,5 +1,4 @@
 import { getConnInfo } from '@hono/node-server/conninfo'
-import { serveStatic } from '@hono/node-server/serve-static'
 import { Hono, type Context, type MiddlewareHandler } from 'hono'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import { secureHeaders } from 'hono/secure-headers'
@@ -69,7 +68,6 @@ import {
   createSession,
   destroySession,
   hashPassword,
-  SESSION_COOKIE,
   SESSION_DAYS,
   sessionUser,
   verifyPassword,
@@ -193,6 +191,12 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
   const limiter = new RateLimiter()
   const production = config.env === 'production'
   const now = () => p.clock.now()
+  // Anyone can walk into the operations desk with one click: the demo, unless the site has shut that door.
+  const openDesk = config.demoMode && config.demoOps
+  // The demo can be reset at any time. It has play accounts only: nobody's email or password is kept in it.
+  const playOnly = () => {
+    if (config.venue === 'demo') throw fail.forbidden('The demo has play accounts only. For an account you keep, use the real market.')
+  }
 
   // ----------------------------------------------------------- plumbing ----
   app.use(
@@ -272,7 +276,7 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
       }
     }
 
-    const token = getCookie(c, SESSION_COOKIE)
+    const token = getCookie(c, config.sessionCookie)
     c.set('user', token ? await sessionUser(db, token) : null)
     c.header('Cache-Control', 'no-store')
     await next()
@@ -294,7 +298,7 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
 
   const signIn = async (c: C, userId: string) => {
     const token = await createSession(db, userId)
-    setCookie(c, SESSION_COOKIE, token, {
+    setCookie(c, config.sessionCookie, token, {
       httpOnly: true,
       sameSite: 'Lax',
       secure: production,
@@ -336,6 +340,10 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
     const user = c.get('user')
     return c.json<SessionInfo>({
       user: user ? toMe(user) : null,
+      venue: config.venue,
+      realTime: !config.sim.enabled,
+      topUps: config.paperTopUps,
+      demoOps: openDesk,
       demoMode: config.demoMode,
       inviteOnly: config.studioInviteOnly,
       clock: p.clock.state(),
@@ -360,6 +368,7 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
     if (!config.demoMode) throw fail.forbidden('Demo accounts are turned off.')
     limiter.check(`demo:${c.get('ip')}`, 30, 60_000)
     const { persona } = await body(c, schemas.demo)
+    if (persona === 'ops' && !config.demoOps) throw fail.forbidden('The demo operations desk is closed on this site.')
     const userId = persona === 'ops' ? p.house.ops : p.house.demo
     await signIn(c, userId)
     await audit(db, userId, 'auth.demo_sign_in', undefined, { persona })
@@ -370,6 +379,7 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
   })
 
   app.post('/api/auth/register', async (c) => {
+    playOnly()
     limiter.check(`register:${c.get('ip')}`, 8, 60_000)
     const input = await body(c, schemas.register)
     const passwordHash = await hashPassword(input.password)
@@ -380,6 +390,7 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
   })
 
   app.post('/api/auth/login', async (c) => {
+    playOnly()
     const ip = c.get('ip')
     limiter.check(`login:${ip}`, 20, 60_000)
     const input = await body(c, schemas.login)
@@ -404,9 +415,9 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
   })
 
   app.post('/api/auth/logout', async (c) => {
-    const token = getCookie(c, SESSION_COOKIE)
+    const token = getCookie(c, config.sessionCookie)
     if (token) await destroySession(db, token)
-    deleteCookie(c, SESSION_COOKIE, { path: '/' })
+    deleteCookie(c, config.sessionCookie, { path: '/' })
     return c.json({ ok: true })
   })
 
@@ -554,6 +565,8 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
 
   app.post('/api/wallet/deposit', requireUser, async (c) => {
     const user = me(c)
+    // Everyone plays with the same amount unless top-ups are switched on.
+    if (!config.paperTopUps) throw fail.forbidden('Your stake is fixed: paper money cannot be topped up here.')
     limiter.check(`deposit:${user.id}`, 10, 60_000)
     const input = await body(c, schemas.deposit)
     await ex.exec(async (tx, fx) => {
@@ -665,6 +678,8 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
   })
 
   app.post('/api/ops/clock', requireAdmin, async (c) => {
+    // In real time the market clock is the wall clock. Pausing it would leave the market behind the calendar.
+    if (!config.sim.enabled) throw fail.conflict('REAL_TIME', 'This market runs in real time. Its clock cannot be paused or sped up.')
     const input = await body(c, schemas.clock)
     if (input.secondsPerDay !== undefined) p.setSecondsPerDay(input.secondsPerDay)
     if (input.paused !== undefined) p.setPaused(input.paused)
@@ -771,16 +786,6 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
   })
 
   app.all('/api/*', (c) => c.json<ApiError>({ error: { code: 'NOT_FOUND', message: 'No such endpoint.' } }, 404))
-
-  // In production this one process also serves the built web app.
-  if (production) {
-    app.use('/assets/*', async (c, next) => {
-      await next()
-      c.header('Cache-Control', 'public, max-age=31536000, immutable')
-    })
-    app.use('*', serveStatic({ root: './dist/web' }))
-    app.get('*', serveStatic({ root: './dist/web', path: 'index.html' }))
-  }
 
   return { app, close: () => limiter.close() }
 }

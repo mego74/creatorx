@@ -218,8 +218,8 @@ export function Portfolio() {
               </>
             }
           >
-            You have {fmtUsd(pf.cashCents)} of paper money. Buy shares in a creator and you will be paid a slice of their revenue at the end of every market month — a few
-            minutes away.
+            You have {fmtUsd(pf.cashCents)} of paper money. Buy shares in a creator and you will be paid a slice of their revenue at the end of every month
+            {session.realTime ? ', once their figures for it are confirmed.' : ': on the demo’s fast clock, a few minutes away.'}
           </Empty>
         </div>
       ) : (

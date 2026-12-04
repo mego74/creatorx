@@ -309,10 +309,10 @@ export function OrderTicket({ sec, pickedPrice }: { sec: SecurityDetail; pickedP
             {(error ?? problem) && <p className="mt-2.5 text-[12.5px] leading-snug text-down">{error ?? problem}</p>}
 
             <button className={cn('btn btn-lg mt-3.5 w-full', buy ? 'btn-buy' : 'btn-sell')} disabled={place.isPending || (user !== null && (!draft || problem !== null))} onClick={submit}>
-              {!user ? 'Get paper money to trade' : place.isPending ? 'Sending…' : `${buy ? 'Buy' : 'Sell'} ${quantity > 0 ? fmtInt(quantity) : ''} ${sec.ticker}`}
+              {!user ? (session.demoMode ? 'Get play money to trade' : 'Sign in to trade') : place.isPending ? 'Sending…' : `${buy ? 'Buy' : 'Sell'} ${quantity > 0 ? fmtInt(quantity) : ''} ${sec.ticker}`}
             </button>
             <div className="mt-2.5 flex justify-between text-[11.5px] text-ink-3">
-              <span>{user ? `Buying power ${fmtUsd(buyingPower)}` : 'Paper money · simulated market'}</span>
+              <span>{user ? `Buying power ${fmtUsd(buyingPower)}` : session.realTime ? 'Paper money · real creators' : 'Play money · simulated market'}</span>
               {user && <span>{fmtInt(free)} sh. free</span>}
             </div>
           </>

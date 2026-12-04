@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { z } from 'zod'
 import { StartupError } from './errors'
 
@@ -15,7 +16,10 @@ const schema = z.object({
   DATABASE_URL: z.string().optional(),
   PG_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
   DATA_DIR: z.string().default('./data'),
-  DEMO_MODE: z.string().optional(),
+  VENUES: z.string().optional(),
+  DEMO_DATABASE_URL: z.string().optional(),
+  DEMO_OPS: z.string().optional(),
+  PAPER_TOP_UPS: flag(false),
   ADMIN_EMAIL: z.email().optional(),
   ADMIN_PASSWORD: z.string().min(12, 'use at least 12 characters').optional(),
   STUDIO_INVITE_ONLY: flag(false),
@@ -25,12 +29,19 @@ const schema = z.object({
   TAKER_FEE_BPS: z.coerce.number().int().min(0).max(500).default(50),
   PLACEMENT_FEE_BPS: z.coerce.number().int().min(0).max(2000).default(400),
   MARKET_COLLAR_BPS: z.coerce.number().int().min(0).max(5000).default(500),
-  SIM_ENABLED: flag(true),
   SIM_SECONDS_PER_DAY: z.coerce.number().positive().default(8),
   SIM_AUTOPAUSE: flag(true),
   WORLD_SEED: z.coerce.number().int().default(20261130),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error', 'silent']).default('info'),
 })
+
+/**
+ * The site runs two markets side by side, each with its own database, accounts and books:
+ * the demo (invented creators, a fast clock, one-click play accounts) and the real market
+ * (people sign in, only checked creators are listed, real time).
+ */
+export type VenueId = 'demo' | 'real'
+export const VENUE_IDS: VenueId[] = ['demo', 'real']
 
 export interface Config {
   env: 'development' | 'test' | 'production'
@@ -39,7 +50,18 @@ export interface Config {
   /** Connections in the pool when DATABASE_URL is set. */
   dbPoolMax?: number
   dataDir: string
+  /** Which market this is. Null is a single unnamed market, as the tests run it. */
+  venue: VenueId | null
+  /** One-click guest and demo-portfolio sign-ins, and an automated reviewer for creator applications. */
   demoMode: boolean
+  /** One-click sign-in to the demo's operations desk. Off on a public demo: it can pause the market. */
+  demoOps: boolean
+  /** Build the invented creators, their two years of history and the simulated traders on first start. */
+  invented: boolean
+  /** Let people add paper money on top of their starting stake. Off: everyone has the same fixed stake. */
+  paperTopUps: boolean
+  /** Name of the sign-in cookie. Each market has its own, so being signed in to one says nothing about the other. */
+  sessionCookie: string
   /** Only creators holding an invitation from staff may apply to list. */
   studioInviteOnly: boolean
   /** If both are set, an operations account with this login is ensured at boot. */
@@ -59,7 +81,29 @@ export interface Config {
   sim: { enabled: boolean; secondsPerDay: number; autoPause: boolean; seed: number }
 }
 
+/** What `loadConfig` returns: the settings shared by both markets, plus what only the site as a whole needs. */
+export interface SiteConfig extends Config {
+  /** The markets this server runs. */
+  venues: VenueId[]
+  /** A Postgres server for the demo market. Unset, the demo uses the embedded database. */
+  demoDatabaseUrl?: string
+}
+
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]']
+const truthy = (v: string) => ['1', 'true', 'yes', 'on'].includes(v.toLowerCase())
+
+function parseVenues(value: string | undefined): VenueId[] {
+  if (value === undefined) return [...VENUE_IDS]
+  const asked = value
+    .split(',')
+    .map((v) => v.trim().toLowerCase())
+    .filter(Boolean)
+  const unknown = asked.filter((v) => !(VENUE_IDS as string[]).includes(v))
+  if (asked.length === 0 || unknown.length > 0) {
+    throw new StartupError(`Invalid configuration:\n  VENUES: use "demo", "real" or "demo,real"${unknown.length ? ` (got "${unknown.join('", "')}")` : ''}`)
+  }
+  return VENUE_IDS.filter((v) => asked.includes(v))
+}
 
 /** `a.example, b.example` → host names; `*` → any. Unset: this machine only, except in production. */
 function parseHosts(value: string | undefined, production: boolean): string[] | null {
@@ -71,7 +115,7 @@ function parseHosts(value: string | undefined, production: boolean): string[] | 
   return hosts.includes('*') ? null : hosts
 }
 
-export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
+export function loadConfig(source: NodeJS.ProcessEnv = process.env): SiteConfig {
   if (source === process.env && existsSync('.env')) process.loadEnvFile('.env')
   const cleaned = Object.fromEntries(Object.entries(source).filter(([, v]) => v !== undefined && v !== ''))
   const parsed = schema.safeParse(cleaned)
@@ -80,6 +124,11 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
     throw new StartupError(`Invalid configuration:\n${problems}`)
   }
   const e = parsed.data
+  if (e.DEMO_DATABASE_URL && e.DEMO_DATABASE_URL === e.DATABASE_URL) {
+    throw new StartupError(
+      'Invalid configuration:\n  DEMO_DATABASE_URL: the demo needs a database of its own. It is wiped whenever the demo is reset, so it must never be the real market\'s.',
+    )
+  }
   return {
     env: e.NODE_ENV,
     // Hosting platforms hand us PORT; locally the API sits behind the Vite dev server.
@@ -87,8 +136,16 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
     databaseUrl: e.DATABASE_URL,
     dbPoolMax: e.PG_POOL_MAX,
     dataDir: e.DATA_DIR,
-    // One-click guest, demo and ops sign-ins are a demo convenience: on by default locally, off in production.
-    demoMode: e.DEMO_MODE === undefined ? e.NODE_ENV !== 'production' : ['1', 'true', 'yes', 'on'].includes(e.DEMO_MODE.toLowerCase()),
+    venues: parseVenues(e.VENUES),
+    demoDatabaseUrl: e.DEMO_DATABASE_URL,
+    // What follows describes a single market; venueConfig() turns it into the demo or the real one.
+    venue: null,
+    demoMode: true,
+    // Anyone who can open the demo's operations desk can pause its market, so on a public site it stays shut.
+    demoOps: e.DEMO_OPS === undefined ? e.NODE_ENV !== 'production' : truthy(e.DEMO_OPS),
+    invented: true,
+    paperTopUps: e.PAPER_TOP_UPS,
+    sessionCookie: 'cx_session',
     admin: e.ADMIN_EMAIL && e.ADMIN_PASSWORD ? { email: e.ADMIN_EMAIL.toLowerCase(), password: e.ADMIN_PASSWORD } : undefined,
     studioInviteOnly: e.STUDIO_INVITE_ONLY,
     trustProxy: e.TRUST_PROXY,
@@ -99,11 +156,44 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
     marketCollarBps: e.MARKET_COLLAR_BPS,
     logLevel: e.LOG_LEVEL,
     sim: {
-      enabled: e.SIM_ENABLED,
+      enabled: true,
       secondsPerDay: e.SIM_SECONDS_PER_DAY,
       autoPause: e.SIM_AUTOPAUSE,
       seed: e.WORLD_SEED,
     },
+  }
+}
+
+/** The settings one of the two markets runs with. */
+export function venueConfig(site: SiteConfig, id: VenueId): Config {
+  const { venues: _venues, demoDatabaseUrl, ...shared } = site
+  // Each market gets its own folder. In memory (tests) there is nothing to split.
+  const dataDir = site.dataDir === ':memory:' ? site.dataDir : join(site.dataDir, id)
+  if (id === 'demo') {
+    return {
+      ...shared,
+      venue: 'demo',
+      databaseUrl: demoDatabaseUrl,
+      dataDir,
+      demoMode: true,
+      invented: true,
+      sessionCookie: 'cx_demo',
+      // The staff login and the invitation rule are the real market's. The demo reviews itself.
+      admin: undefined,
+      studioInviteOnly: false,
+      sim: { ...site.sim, enabled: true },
+    }
+  }
+  return {
+    ...shared,
+    venue: 'real',
+    dataDir,
+    demoMode: false,
+    demoOps: false,
+    invented: false,
+    sessionCookie: 'cx_real',
+    // Real time, and no simulated traders: the clock is the wall clock and never pauses.
+    sim: { ...site.sim, enabled: false, autoPause: false },
   }
 }
 
@@ -113,7 +203,12 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     env: 'test',
     port: 0,
     dataDir: ':memory:',
+    venue: null,
     demoMode: true,
+    demoOps: true,
+    invented: true,
+    paperTopUps: true,
+    sessionCookie: 'cx_session',
     studioInviteOnly: false,
     trustProxy: 0,
     allowedHosts: LOCAL_HOSTS,

@@ -18,7 +18,7 @@ import { daysUntil, shortDateYear } from '@/lib/util'
 import { OfferingProgress, priceVerdict } from './Offerings'
 
 function SubscribeTicket({ o }: { o: OfferingView }) {
-  const { user, openSignIn } = useSession()
+  const { user, session, openSignIn } = useSession()
   const { data: pf } = usePortfolio()
   const subscribe = useSubscribe(o.id)
   const toast = useToast()
@@ -149,7 +149,7 @@ function SubscribeTicket({ o }: { o: OfferingView }) {
         {(error ?? problem) && <p className="mt-2.5 text-[12.5px] leading-snug text-down">{error ?? problem}</p>}
 
         <button className="btn btn-ink btn-lg mt-3.5 w-full" disabled={subscribe.isPending || (user !== null && problem !== null)} onClick={submit}>
-          {!user ? 'Get paper money to subscribe' : subscribe.isPending ? 'Sending…' : `Subscribe · ${fmtUsd(cost)}`}
+          {!user ? (session.demoMode ? 'Get play money to subscribe' : 'Sign in to subscribe') : subscribe.isPending ? 'Sending…' : `Subscribe · ${fmtUsd(cost)}`}
         </button>
         {o.mySubscribedShares > 0 && (
           <p className="mt-3 rounded-sm bg-up-soft px-2.5 py-2 text-[12px] leading-snug">

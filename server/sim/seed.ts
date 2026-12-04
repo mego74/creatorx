@@ -412,3 +412,21 @@ export async function seedWorld(db: Db, config: Config, now: Date): Promise<Hous
   })
   return house
 }
+
+/**
+ * The real market's first start: the exchange's own accounts and nothing else.
+ * No invented creators, no simulated traders, no history. It fills as real
+ * creators apply and pass their checks, and as people sign up.
+ */
+export async function seedEmpty(db: Db, now: Date): Promise<House> {
+  const house: House = { mm: '', crowd: [], demo: '', ops: '' }
+  const today = dayKey(now)
+  await db.tx(async (tx) => {
+    await ensureSystemAccounts(tx)
+    await setState(tx, 'house', house)
+    await setState(tx, 'clock', { simTime: now.toISOString() })
+    await setState(tx, 'calendar', { lastDay: today })
+    await setState(tx, 'seeded', { empty: true, at: new Date().toISOString(), today })
+  })
+  return house
+}

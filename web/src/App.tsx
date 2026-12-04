@@ -1,12 +1,13 @@
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { Component, useEffect, type ReactNode } from 'react'
-import { BrowserRouter, Link, Route, Routes } from 'react-router'
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router'
 import { Shell } from './components/Shell'
 import { Empty } from './components/ui'
 import { connectStream } from './lib/live'
-import { invalidate, STALE } from './lib/queries'
+import { invalidate, STALE, useSite } from './lib/queries'
 import { SessionProvider, useSession } from './lib/session'
 import { ToastProvider, useToast } from './lib/toast'
+import { BASENAME, VENUE, venueHref } from './lib/venue'
 import { Landing } from './pages/Landing'
 import { Markets } from './pages/Markets'
 import { OfferingDetail } from './pages/OfferingDetail'
@@ -88,7 +89,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean
 }
 
 function RequireUser({ children, what }: { children: ReactNode; what: string }) {
-  const { user, openSignIn } = useSession()
+  const { user, session, openSignIn } = useSession()
   if (user) return <>{children}</>
   return (
     <div className="py-16">
@@ -96,11 +97,13 @@ function RequireUser({ children, what }: { children: ReactNode; what: string }) 
         title={`Sign in to see ${what}.`}
         action={
           <button className="btn btn-ink" onClick={() => openSignIn()}>
-            Get paper money
+            {session.demoMode ? 'Get play money' : 'Sign in or open an account'}
           </button>
         }
       >
-        It takes one click and no sign-up: a paper-money account you can trade and collect payouts with.
+        {session.demoMode
+          ? 'It takes one click and no sign-up: a play-money account you can trade and collect payouts with.'
+          : 'Your account holds your paper money, your shares and your monthly payouts.'}
       </Empty>
     </div>
   )
@@ -112,13 +115,29 @@ function NotFound() {
       <Empty
         title="No such page in this edition."
         action={
-          <Link className="btn btn-ink" to="/markets">
-            Go to the market
-          </Link>
+          VENUE ? (
+            <Link className="btn btn-ink" to="/markets">
+              Go to the market
+            </Link>
+          ) : (
+            <a className="btn btn-ink" href="/">
+              Go to the first page
+            </a>
+          )
         }
       />
     </div>
   )
+}
+
+/** Addresses from before the site had two markets (/markets, /c/CRCT, …) now live in the demo. */
+function MovedToDemo() {
+  const { pathname, search } = useLocation()
+  const { data: site } = useSite()
+  useEffect(() => {
+    if (site) window.location.replace(venueHref(site.showcase, pathname + search))
+  }, [site, pathname, search])
+  return null
 }
 
 export function App() {
@@ -127,35 +146,47 @@ export function App() {
       <QueryClientProvider client={queryClient}>
         <SessionProvider>
           <ToastProvider>
-            <BrowserRouter>
+            <BrowserRouter basename={BASENAME}>
               <LiveBridge />
               <Routes>
-                <Route element={<Shell />}>
-                  <Route index element={<Landing />} />
-                  <Route path="markets" element={<Markets />} />
-                  <Route path="c/:ticker" element={<Security />} />
-                  <Route path="offerings" element={<Offerings />} />
-                  <Route path="offerings/:id" element={<OfferingDetail />} />
-                  <Route
-                    path="portfolio"
-                    element={
-                      <RequireUser what="your portfolio">
-                        <Portfolio />
-                      </RequireUser>
-                    }
-                  />
-                  <Route
-                    path="wallet"
-                    element={
-                      <RequireUser what="your wallet">
-                        <WalletPage />
-                      </RequireUser>
-                    }
-                  />
-                  <Route path="studio" element={<Studio />} />
-                  <Route path="ops" element={<Ops />} />
-                  <Route path="*" element={<NotFound />} />
-                </Route>
+                {VENUE ? (
+                  // Inside a market: /demo/… or /real/…. The same pages, on that market's data.
+                  <Route element={<Shell />}>
+                    <Route index element={<Navigate to="/markets" replace />} />
+                    <Route path="markets" element={<Markets />} />
+                    <Route path="c/:ticker" element={<Security />} />
+                    <Route path="offerings" element={<Offerings />} />
+                    <Route path="offerings/:id" element={<OfferingDetail />} />
+                    <Route
+                      path="portfolio"
+                      element={
+                        <RequireUser what="your portfolio">
+                          <Portfolio />
+                        </RequireUser>
+                      }
+                    />
+                    <Route
+                      path="wallet"
+                      element={
+                        <RequireUser what="your wallet">
+                          <WalletPage />
+                        </RequireUser>
+                      }
+                    />
+                    <Route path="studio" element={<Studio />} />
+                    <Route path="ops" element={<Ops />} />
+                    <Route path="*" element={<NotFound />} />
+                  </Route>
+                ) : (
+                  // The first page: the pitch and the two doors.
+                  <Route element={<Shell />}>
+                    <Route index element={<Landing />} />
+                    {['markets', 'c/:ticker', 'offerings', 'offerings/:id', 'portfolio', 'wallet', 'studio', 'ops'].map((path) => (
+                      <Route key={path} path={path} element={<MovedToDemo />} />
+                    ))}
+                    <Route path="*" element={<NotFound />} />
+                  </Route>
+                )}
               </Routes>
             </BrowserRouter>
           </ToastProvider>

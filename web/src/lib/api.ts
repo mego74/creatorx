@@ -25,6 +25,7 @@ import type {
   SessionInfo,
   RevenueMethod,
   Side,
+  SiteInfo,
   StatementDue,
   StatementFigures,
   StudioApplication,
@@ -32,6 +33,7 @@ import type {
   VerificationView,
   WalletView,
 } from '@shared/types'
+import { API_BASE } from './venue'
 
 export class ApiFailure extends Error {
   constructor(
@@ -44,10 +46,14 @@ export class ApiFailure extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+/**
+ * `path` is written as `/api/…` and sent to this page's market (`/api/demo/…` or `/api/real/…`).
+ * `site: true` sends it as written: the few endpoints that belong to the site as a whole.
+ */
+async function request<T>(method: string, path: string, body?: unknown, site = false): Promise<T> {
   let res: Response
   try {
-    res = await fetch(path, {
+    res = await fetch(site ? path : API_BASE + path.slice('/api'.length), {
       method,
       credentials: 'same-origin',
       headers: body !== undefined ? { 'content-type': 'application/json' } : undefined,
@@ -92,6 +98,11 @@ export interface OrderDraft {
 }
 
 export const api = {
+  // The site as a whole: which markets are open.
+  site: () => request<SiteInfo>('GET', '/api/site', undefined, true),
+  /** How many creators the real market lists, for the first page's door. */
+  realMarket: () => request<MarketOverview>('GET', '/api/real/market', undefined, true),
+
   session: () => get<SessionInfo>('/api/session'),
   guest: () => post<{ user: Me }>('/api/auth/guest'),
   demo: (persona: 'investor' | 'ops') => post<{ user: Me }>('/api/auth/demo', { persona }),

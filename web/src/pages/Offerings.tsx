@@ -6,6 +6,7 @@ import { Seal } from '@/components/Seal'
 import { CreatorLine, Empty, ErrorNote, PageSkeleton, SectionHead, Stamp } from '@/components/ui'
 import { useSimNow } from '@/lib/live'
 import { useOfferings } from '@/lib/queries'
+import { useSession } from '@/lib/session'
 import { cn, daysUntil, shortDate } from '@/lib/util'
 
 export function OfferingProgress({ o, className }: { o: OfferingView; className?: string }) {
@@ -133,6 +134,7 @@ function Row({ o }: { o: OfferingView }) {
 
 export function Offerings() {
   const { data, error, refetch } = useOfferings()
+  const { session } = useSession()
   if (error && !data) {
     return (
       <div className="py-10">
@@ -171,7 +173,9 @@ export function Offerings() {
                 </Link>
               }
             >
-              New ones open on a schedule, and any creator can apply to list. In the meantime, everything already listed is trading.
+              {session.realTime
+                ? 'Offerings open one at a time, once a creator has passed every check. Any creator can apply to list.'
+                : 'New ones open on a schedule, and any creator can apply to list. In the meantime, everything already listed is trading.'}
             </Empty>
           </div>
         ) : (

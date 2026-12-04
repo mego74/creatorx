@@ -26,8 +26,29 @@ export interface Me {
   isGuest: boolean
 }
 
+/** The site runs two markets: the demo (play money, invented creators) and the real one. */
+export type VenueId = 'demo' | 'real'
+
+/** What the first page needs to know about the site as a whole. */
+export interface SiteInfo {
+  /** The markets that are open. */
+  venues: VenueId[]
+  /** The market the first page shows prices from. */
+  showcase: VenueId
+  /** What a new account starts with, in the demo and in the real market alike. */
+  startingCashCents: number
+}
+
 export interface SessionInfo {
   user: Me | null
+  /** Which market this is; null when the server runs a single unnamed one. */
+  venue: VenueId | null
+  /** The market clock is the wall clock (no fast-forward, no simulated traders). */
+  realTime: boolean
+  /** People can add paper money beyond their starting stake. */
+  topUps: boolean
+  /** One-click sign-in to the demo's operations desk is on. */
+  demoOps: boolean
   demoMode: boolean
   /** Creators need an invitation from staff to apply. */
   inviteOnly: boolean

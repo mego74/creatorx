@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router'
 import { fmtUsd } from '@shared/format'
 import { useSession } from '@/lib/session'
 import { useToast } from '@/lib/toast'
+import { venueHref } from '@/lib/venue'
 import { Sheet } from './ui'
 
 function Door({
@@ -78,11 +79,14 @@ export function SignInSheet() {
   }
 
   const cash = fmtUsd(s.session.startingCashCents, { decimals: 0 })
+  // In the demo of a two-market site, accounts are wiped whenever the demo is reset,
+  // so it offers no email accounts: an account to keep belongs in the real market.
+  const playOnly = s.session.venue === 'demo'
   return (
     <Sheet
       open={s.signInOpen}
       onClose={s.closeSignIn}
-      kicker={s.signInReason ?? 'Paper money · no card, no risk'}
+      kicker={s.signInReason ?? (s.session.demoMode ? 'Play money · no card, no risk' : 'Paper money · no card, no risk')}
       title={view === 'doors' ? 'Step onto the floor' : creating ? 'Open an account' : 'Sign in'}
     >
       {view === 'doors' ? (
@@ -91,9 +95,9 @@ export function SignInSheet() {
             primary
             icon={<Coins size={17} />}
             title={`Start fresh with ${cash}`}
-            body="A new account funded with paper money. No sign-up."
+            body="A new account funded with play money. No sign-up."
             busy={busy !== null}
-            onClick={() => void run('guest', s.guest, `You're in. ${cash} of paper money is ready.`)}
+            onClick={() => void run('guest', s.guest, `You're in. ${cash} of play money is ready.`)}
           />
           <Door
             icon={<Briefcase size={17} />}
@@ -102,23 +106,36 @@ export function SignInSheet() {
             busy={busy !== null}
             onClick={() => void run('demo', () => s.demo('investor'), 'You are viewing the demo portfolio.', () => navigate('/portfolio'))}
           />
-          <Door
-            icon={<Mail size={17} />}
-            title="Use an email"
-            body="Keep the same account across visits."
-            busy={busy !== null}
-            onClick={() => setView('email')}
-          />
+          {!playOnly && (
+            <Door
+              icon={<Mail size={17} />}
+              title="Use an email"
+              body="Keep the same account across visits."
+              busy={busy !== null}
+              onClick={() => setView('email')}
+            />
+          )}
           {error && <p className="pt-1 text-[13px] text-down">{error}</p>}
+          {playOnly && (
+            <p className="pt-2 text-[12px] leading-relaxed text-ink-3">
+              The demo can be reset at any time, and play accounts go with it. For an account you keep, use the{' '}
+              <a className="underline underline-offset-2 hover:text-ink" href={venueHref('real')}>
+                real market
+              </a>
+              .
+            </p>
+          )}
           <div className="flex items-center justify-between pt-3 text-[12px] text-ink-3">
             <span>Nothing here is real money.</span>
-            <button
-              className="underline underline-offset-2 hover:text-ink"
-              disabled={busy !== null}
-              onClick={() => void run('ops', () => s.demo('ops'), 'Signed in to the operations desk.', () => navigate('/ops'))}
-            >
-              Operations desk (demo)
-            </button>
+            {s.session.demoOps && (
+              <button
+                className="underline underline-offset-2 hover:text-ink"
+                disabled={busy !== null}
+                onClick={() => void run('ops', () => s.demo('ops'), 'Signed in to the operations desk.', () => navigate('/ops'))}
+              >
+                Operations desk (demo)
+              </button>
+            )}
           </div>
         </div>
       ) : (
@@ -175,6 +192,15 @@ export function SignInSheet() {
               </button>
             )}
           </div>
+          {s.session.venue === 'real' && (
+            <p className="border-t border-rule pt-3 text-[12px] leading-relaxed text-ink-3">
+              This is the real market: real creators, checked before they list, traded with paper money. To play with invented ones first, try the{' '}
+              <a className="underline underline-offset-2 hover:text-ink" href={venueHref('demo')}>
+                demo
+              </a>
+              .
+            </p>
+          )}
         </form>
       )}
     </Sheet>

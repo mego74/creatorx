@@ -7,6 +7,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { DAY_MS } from '@shared/time'
 import type { ClockState, NewsItem, Side, StreamMessage } from '@shared/types'
+import { API_BASE } from './venue'
 
 export interface Quote {
   price: number
@@ -183,7 +184,7 @@ function handle(msg: StreamMessage): void {
 function open(): void {
   source?.close()
   setStatus('connecting')
-  const es = new EventSource('/api/stream')
+  const es = new EventSource(`${API_BASE}/stream`)
   source = es
   es.onopen = () => {
     setStatus('live')
