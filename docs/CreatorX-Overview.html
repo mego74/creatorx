@@ -93,7 +93,7 @@
 
   <div class="facts">
     <div class="fact"><div class="k">Status</div><div class="v">Working</div><div class="s">full exchange, paper money</div></div>
-    <div class="fact"><div class="k">Automated tests</div><div class="v">145</div><div class="s">15 files, all passing</div></div>
+    <div class="fact"><div class="k">Automated tests</div><div class="v">172</div><div class="s">16 files, all passing</div></div>
     <div class="fact"><div class="k">Code</div><div class="v">TypeScript</div><div class="s">server, web and model</div></div>
     <div class="fact"><div class="k">Runs with</div><div class="v">1 command</div><div class="s"><span class="mono">npm run dev</span>, no database to install</div></div>
   </div>
@@ -182,7 +182,7 @@
 <section class="page">
   <div class="folio"><span><b>CreatorX</b> · Architecture</span><span>3 / 6</span></div>
   <h2>Architecture</h2>
-  <p class="sub">One Node process. Every change to money, shares or orders goes through a single doorway.</p>
+  <p class="sub">One Node process runs two markets, a demo and a real one, each a full exchange with its own database. Every change to money, shares or orders goes through a single doorway.</p>
 
   <div class="cols c21">
     <div>
@@ -212,13 +212,13 @@
         <tr><td>Valuation</td><td>One model, shared by server and browser.</td></tr>
         <tr><td>Reconciler</td><td>Re-derives every balance from the journal. 12 invariants.</td></tr>
       </table>
-      <h3>The simulated market</h3>
+      <h3>The two markets</h3>
       <ul class="tight">
-        <li>18 invented creators, 2 years of history</li>
-        <li>1 market maker + 24 crowd bots</li>
-        <li>Bots are ordinary accounts: no privileges</li>
-        <li>1 market day = 8 seconds</li>
-        <li>Pauses when nobody is connected</li>
+        <li>Demo: 18 invented creators, 25 bots, 8 s per day</li>
+        <li>Demo: one click in, a fixed $10,000 of play money</li>
+        <li>Demo: pauses when empty, rebuilt when old</li>
+        <li>Real: email accounts, checked creators only</li>
+        <li>Real: real time, no bots, starts empty</li>
       </ul>
       <h3>Stack</h3>
       <table>
@@ -352,10 +352,10 @@
       </table>
     </div>
   </div>
-  <h3 style="margin-top:14px">API surface · REST for commands and reads, server-sent events for live data</h3>
+  <h3 style="margin-top:14px">API surface · each path exists once per market, under <span class="mono">/api/demo</span> and <span class="mono">/api/real</span></h3>
   <table class="compact">
     <tr><th style="width:14%">Area</th><th style="width:44%">What it covers</th><th>Paths</th></tr>
-    <tr><td>Accounts</td><td>Guest, email and demo sign-in; sessions</td><td class="mono" style="font-size:7.6pt">/api/auth/* · /api/session</td></tr>
+    <tr><td>Accounts</td><td>Guest, email and demo sign-in; sessions; the waiting list</td><td class="mono" style="font-size:7.6pt">/api/auth/* · /api/session · /api/waitlist</td></tr>
     <tr><td>Market</td><td>Listings, a security, candles, book, fundamentals, news, live stream</td><td class="mono" style="font-size:7.6pt">/api/market · /api/securities/:t/* · /api/stream</td></tr>
     <tr><td>Trading</td><td>Preview, place and cancel orders; subscribe to offerings</td><td class="mono" style="font-size:7.6pt">/api/orders · /api/offerings/:id/*</td></tr>
     <tr><td>Portfolio</td><td>Holdings, history, income, wallet, notifications, watchlist</td><td class="mono" style="font-size:7.6pt">/api/portfolio/* · /api/wallet</td></tr>
@@ -369,7 +369,7 @@
 <section class="page">
   <div class="folio"><span><b>CreatorX</b> · Running it, and what is real</span><span>6 / 6</span></div>
   <h2>Running it, and what is real</h2>
-  <p class="sub">The machinery is real. The money, the creators and the other traders are not.</p>
+  <p class="sub">The machinery is real. The money is paper everywhere; in the demo the creators and the other traders are invented too.</p>
 
   <div class="cols c2">
     <div>
@@ -377,22 +377,22 @@
       <table>
         <tr><td class="mono">npm install</td><td>Once</td></tr>
         <tr><td class="mono">npm run dev</td><td>Web on :5173, API on :8787</td></tr>
-        <tr><td class="mono">npm run check</td><td>Types, 145 tests, production build</td></tr>
-        <tr><td class="mono">npm run reset</td><td>Fresh market (stop the app first)</td></tr>
+        <tr><td class="mono">npm run check</td><td>Types, 172 tests, production build</td></tr>
+        <tr><td class="mono">npm run reset</td><td>Fresh demo market (stop the app first)</td></tr>
         <tr><td class="mono">npm start</td><td>Production: one process serves API and web</td></tr>
       </table>
       <h3>Settings that matter</h3>
       <table>
         <tr><td class="mono">DATABASE_URL</td><td>Postgres server. Empty = embedded</td></tr>
-        <tr><td class="mono">DEMO_MODE</td><td>One-click sign-ins, automated reviewer</td></tr>
+        <tr><td class="mono">VENUES</td><td><span class="mono">demo</span>, <span class="mono">real</span> or both (the default)</td></tr>
         <tr><td class="mono">ADMIN_EMAIL / _PASSWORD</td><td>The operations login</td></tr>
         <tr><td class="mono">STUDIO_INVITE_ONLY</td><td>Applications by invitation</td></tr>
-        <tr><td class="mono">SIM_ENABLED</td><td><span class="mono">false</span> = no bots, real-time clock</td></tr>
+        <tr><td class="mono">DEMO_WORLD_MONTHS</td><td>Age at which the demo is rebuilt (12)</td></tr>
         <tr><td class="mono">TRUST_PROXY</td><td>Proxies in front (rate limits)</td></tr>
         <tr><td class="mono">ALLOWED_HOSTS</td><td>Your domain</td></tr>
       </table>
       <h3>Main screens</h3>
-      <p style="font-size:8.6pt; color: var(--ink-2)">Markets · Security (chart, book, ticket, contract) · Offerings · Portfolio · Wallet · Creator Studio · Operations desk</p>
+      <p style="font-size:8.6pt; color: var(--ink-2)">First page (two doors, waiting list) · Markets · Security (chart, book, ticket, contract) · Offerings · Portfolio · Wallet · Creator Studio · Operations desk</p>
     </div>
     <div>
       <h3>Real or simulated</h3>
@@ -403,9 +403,9 @@
         <tr><td>Payout maths, reconciliation</td><td class="yes">Real</td></tr>
         <tr><td>Checks, approval gate, audit trail</td><td class="yes">Real</td></tr>
         <tr><td>Money</td><td class="no">Paper</td></tr>
-        <tr><td>Creators and their revenue</td><td class="no">Invented</td></tr>
-        <tr><td>Other traders</td><td class="no">Bots</td></tr>
-        <tr><td>Time</td><td class="no">8 s per day</td></tr>
+        <tr><td>Creators and their revenue</td><td class="no">Demo: invented</td></tr>
+        <tr><td>Other traders</td><td class="no">Demo: bots</td></tr>
+        <tr><td>Time</td><td class="no">Demo: 8 s per day</td></tr>
       </table>
       <h3>Not built or not proven</h3>
       <ul class="tight">
