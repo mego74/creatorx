@@ -26,3 +26,6 @@ export const VENUE_NAME: Record<VenueId, string> = { demo: 'Demo', real: 'Real m
 
 /** An address inside a market, for a plain link that reloads the page into it. */
 export const venueHref = (venue: VenueId, path = '/markets'): string => `/${venue}${path}`
+
+/** The waiting-list form on the first page. */
+export const WAITLIST_HREF = '/#waiting-list'

@@ -9,7 +9,7 @@ import { useClock, useQuote, useSimNow, useStreamStatus } from '@/lib/live'
 import { useMarket, useNotifications, usePortfolio, useSite } from '@/lib/queries'
 import { useSession } from '@/lib/session'
 import { cn, longDate, relativeDay } from '@/lib/util'
-import { VENUE, VENUE_NAME, venueHref } from '@/lib/venue'
+import { VENUE, VENUE_NAME, venueHref, WAITLIST_HREF } from '@/lib/venue'
 import { PatternDefs } from './charts'
 import { MarketLink } from './MarketLink'
 import { Seal } from './Seal'
@@ -351,6 +351,8 @@ const EDITION = { demo: 'Demo · play money', real: 'Real creators · paper mone
 
 function Masthead() {
   const { user } = useSession()
+  const { data: site } = useSite()
+  const waitlist = site?.waitlist ?? true
   const now = useSimNow(1000)
   const [dark, toggleTheme] = useTheme()
   const issue = Math.max(1, Math.floor((now.getTime() - Date.UTC(2024, 11, 1)) / 86_400_000))
@@ -415,11 +417,17 @@ function Masthead() {
             </a>
             <VenueSwitch />
           </div>
-          {VENUE && (
+          {VENUE ? (
             <div className="flex items-center gap-2">
               <SearchBox />
               <AccountMenu />
             </div>
+          ) : (
+            waitlist && (
+              <a href={WAITLIST_HREF} className="btn btn-ink btn-sm">
+                Join the waiting list
+              </a>
+            )
           )}
         </div>
       </div>
@@ -462,6 +470,8 @@ function MobileTabs() {
 }
 
 function Footer() {
+  const { data: site } = useSite()
+  const waitlist = site?.waitlist ?? true
   return (
     <footer className="mx-auto mt-16 w-full max-w-[1240px] px-4 pb-8 md:px-6">
       <div className="double-rule" />
@@ -496,6 +506,13 @@ function Footer() {
                   List your revenue
                 </Link>
               </li>
+              {waitlist && (
+                <li>
+                  <a className="hover:underline" href={WAITLIST_HREF}>
+                    Waiting list
+                  </a>
+                </li>
+              )}
             </ul>
           ) : (
             <ul className="space-y-1">
@@ -509,6 +526,13 @@ function Footer() {
                   The real market: your account, checked creators
                 </a>
               </li>
+              {waitlist && (
+                <li>
+                  <a className="hover:underline" href={WAITLIST_HREF}>
+                    Waiting list
+                  </a>
+                </li>
+              )}
             </ul>
           )}
         </div>

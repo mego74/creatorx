@@ -3,6 +3,7 @@ import { dayKey } from '../../shared/time'
 import type { AuditEntry, JournalEntryView, OpsOverview } from '../../shared/types'
 import { one, type Queryable } from '../db'
 import { listInvites } from '../domain/invites'
+import { loadWaitlist } from '../domain/waitlist'
 import type { Platform } from '../platform'
 import { loadPendingStatements, loadReviewQueue } from './offerings'
 
@@ -73,6 +74,8 @@ export async function loadOpsOverview(p: Platform): Promise<OpsOverview> {
     reviewQueue: await loadReviewQueue(q),
     statements: await loadPendingStatements(q),
     invites: await listInvites(q),
+    // The addresses are real people's: withheld where anyone can sign in to this desk with one click.
+    waitlist: await loadWaitlist(q, !(p.config.demoMode && p.config.demoOps)),
   }
 }
 

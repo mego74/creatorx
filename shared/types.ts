@@ -35,6 +35,8 @@ export interface SiteInfo {
   venues: VenueId[]
   /** The market the first page shows prices from. */
   showcase: VenueId
+  /** The first page can take a waiting list. Only where there is a real market to keep it with. */
+  waitlist: boolean
   /** What a new account starts with, in the demo and in the real market alike. */
   startingCashCents: number
 }
@@ -616,6 +618,28 @@ export interface OpsOverview {
   statements: PendingStatement[]
   /** Invitations issued to recruited creators, newest first. */
   invites: InviteView[]
+  /** People who signed up on the first page to be told when they can list or invest. */
+  waitlist: WaitlistView
+}
+
+export type WaitlistRole = 'creator' | 'investor'
+
+export interface WaitlistEntry {
+  role: WaitlistRole
+  email: string
+  name: string
+  /** Creators: the channel they said is theirs. Not checked. */
+  channel: string
+  joinedAt: string
+}
+
+export interface WaitlistView {
+  creators: number
+  investors: number
+  /** False where the operations desk is open to anyone (a demo): addresses are then withheld. */
+  readable: boolean
+  /** Newest first; the full list is in the download. */
+  entries: WaitlistEntry[]
 }
 
 export interface JournalEntryView {

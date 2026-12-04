@@ -490,6 +490,22 @@ FROM (SELECT o.id, COALESCE(o.opens_at, o.created_at) AS at FROM offerings o) x
 WHERE x.id = v.offering_id AND v.channel_method = 'demo' AND v.revenue_method = 'demo' AND v.collection_method = 'demo';
 `,
   },
+  {
+    id: '004_waitlist',
+    sql: /* sql */ `
+-- People who asked to be told when they can list (creators) or invest for real (investors).
+-- An address is taken as typed: nothing here says it was confirmed.
+CREATE TABLE waitlist (
+  id          BIGSERIAL PRIMARY KEY,
+  role        TEXT NOT NULL CHECK (role IN ('creator', 'investor')),
+  email       TEXT NOT NULL CHECK (email = lower(email)),
+  name        TEXT NOT NULL DEFAULT '',
+  channel     TEXT NOT NULL DEFAULT '',
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (email, role)
+);
+`,
+  },
 ]
 
 export async function migrate(db: Db): Promise<string[]> {

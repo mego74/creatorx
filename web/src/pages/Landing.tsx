@@ -9,10 +9,11 @@ import { Spark } from '@/components/charts'
 import { MarketLink } from '@/components/MarketLink'
 import { LiveDelta, LivePrice } from '@/components/Price'
 import { CreatorLine, Skeleton, Stamp } from '@/components/ui'
+import { WaitlistForm } from '@/components/WaitlistForm'
 import { api } from '@/lib/api'
 import { useMarket, useSite } from '@/lib/queries'
 import { useSession } from '@/lib/session'
-import { venueHref } from '@/lib/venue'
+import { venueHref, WAITLIST_HREF } from '@/lib/venue'
 
 const STEPS = [
   {
@@ -79,6 +80,7 @@ export function Landing() {
 
   const hasDemo = site?.venues.includes('demo') ?? true
   const hasReal = site?.venues.includes('real') ?? true
+  const waitlist = site?.waitlist ?? true
   const real = useQuery({ queryKey: ['real-market'], queryFn: api.realMarket, enabled: hasReal && hasDemo, staleTime: 60_000 })
   const realListed = real.data ? real.data.securities.filter((s) => s.status === 'trading').length : null
 
@@ -128,6 +130,11 @@ export function Landing() {
             ) : (
               <a className="btn btn-ink btn-lg" href={venueHref('real')}>
                 Open the market <ArrowRight size={17} />
+              </a>
+            )}
+            {waitlist && (
+              <a className="btn btn-lg" href={WAITLIST_HREF}>
+                Join the waiting list
               </a>
             )}
           </div>
@@ -226,6 +233,35 @@ export function Landing() {
           )}
         </div>
       </section>
+
+      {/* ---------------------------------------------------- waiting list */}
+      {waitlist && (
+        <section id="waiting-list" className="mt-16 scroll-mt-20 md:mt-24">
+          <div className="grid gap-8 border-[1.5px] border-ink bg-paper-2 p-6 md:grid-cols-[1.1fr_1fr] md:gap-12 md:p-10">
+            <div>
+              <div className="kicker">The waiting list</div>
+              <h2 className="mt-2 text-[32px] md:text-[44px]">Be told when it opens for real.</h2>
+              <p className="serif mt-4 max-w-lg text-[18px] leading-snug text-ink-2">
+                Creators are listed one at a time, after their channel and revenue have been checked. Leave your address and we will write when there is something to do.
+              </p>
+              <ul className="mt-6 max-w-lg border-t border-ink text-[14px]">
+                {[
+                  ['Investors', 'Hear when the first creators are listed'],
+                  ['Creators', 'Hear when you can apply, and what you will need'],
+                ].map(([k, v]) => (
+                  <li key={k} className="flex items-baseline justify-between gap-4 border-b border-rule py-2.5">
+                    <span className="kicker shrink-0">{k}</span>
+                    <span className="text-right">{v}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <div className="border-[1.5px] border-ink bg-paper p-5 md:p-6">
+              <WaitlistForm />
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* ----------------------------------------------------------- board */}
       {!nothingToShow && (
@@ -340,6 +376,11 @@ export function Landing() {
               <a href={venueHref(hasDemo ? 'demo' : 'real', '/studio')} className="btn btn-accent btn-lg">
                 Price your offering <ArrowRight size={17} />
               </a>
+              {waitlist && (
+                <a href={WAITLIST_HREF} className="btn btn-lg">
+                  Join the creator waiting list
+                </a>
+              )}
             </div>
           </div>
           <ul className="space-y-0 self-center border-t border-ink text-[14px]">

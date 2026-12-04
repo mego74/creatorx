@@ -24,6 +24,7 @@ import { cancelOrder, placeOrder, previewOrder } from '../domain/orders'
 import { decideMonthlyStatement, submitMonthlyStatement } from '../domain/statements'
 import { applyToList } from '../domain/studio'
 import { createUser, depositPaper, type User } from '../domain/users'
+import { joinWaitlist, waitlistCsv } from '../domain/waitlist'
 import {
   agreementFor,
   applicantOf,
@@ -175,6 +176,12 @@ const schemas = {
     secondsPerDay: z.union([z.literal(2), z.literal(4), z.literal(8), z.literal(20), z.literal(60)]).optional(),
   }),
   review: z.object({ decision: z.enum(['approve', 'reject']), note: z.string().trim().max(300).optional() }),
+  waitlist: z.object({
+    role: z.enum(['creator', 'investor']),
+    email: z.string().trim().toLowerCase().pipe(z.email().max(200)),
+    name: z.string().trim().max(80).optional(),
+    channel: z.string().trim().max(200).optional(),
+  }),
 }
 
 const toMe = (u: User): Me => ({
@@ -191,7 +198,7 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
   const limiter = new RateLimiter()
   const production = config.env === 'production'
   const now = () => p.clock.now()
-  // Anyone can walk into the operations desk with one click: the demo, unless the site has shut that door.
+  // Where anyone can walk into the operations desk with one click, it must not show real people's addresses.
   const openDesk = config.demoMode && config.demoOps
   // The demo is wiped and rebuilt as it ages. It has play accounts only: nobody's email or password is kept in it.
   const playOnly = () => {
@@ -784,6 +791,26 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
       await audit(tx, me(c).id, `ops.offering_${input.decision}`, { type: 'offering', id }, { note: input.note ?? null })
     })
     return c.json(await loadOpsOverview(p))
+  })
+
+  // ------------------------------------------------------- waiting list ----
+  // Anyone may join. The answer is the same whether or not the address was already there,
+  // so the form cannot be used to find out who has signed up.
+  app.post('/api/waitlist', async (c) => {
+    limiter.check(`waitlist:${c.get('ip')}`, 10, 60_000)
+    const input = await body(c, schemas.waitlist)
+    await joinWaitlist(db, input)
+    return c.json({ ok: true })
+  })
+
+  app.get('/api/ops/waitlist.csv', requireAdmin, async (c) => {
+    if (openDesk) throw fail.forbidden('The waiting list is not shown where the operations desk is open to anyone.')
+    const csv = await waitlistCsv(db)
+    await audit(db, me(c).id, 'ops.waitlist_exported', undefined, { rows: csv.trimEnd().split('\r\n').length - 1 })
+    return c.body(csv, 200, {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': 'attachment; filename="creatorx-waiting-list.csv"',
+    })
   })
 
   app.all('/api/*', (c) => c.json<ApiError>({ error: { code: 'NOT_FOUND', message: 'No such endpoint.' } }, 404))

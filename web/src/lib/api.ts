@@ -31,6 +31,7 @@ import type {
   StudioApplication,
   StudioView,
   VerificationView,
+  WaitlistRole,
   WalletView,
 } from '@shared/types'
 import { API_BASE } from './venue'
@@ -98,10 +99,14 @@ export interface OrderDraft {
 }
 
 export const api = {
-  // The site as a whole: which markets are open.
+  // The site as a whole: which markets are open, and the first page's waiting list.
   site: () => request<SiteInfo>('GET', '/api/site', undefined, true),
+  joinWaitlist: (input: { role: WaitlistRole; email: string; name?: string; channel?: string }) =>
+    request<{ ok: true }>('POST', '/api/waitlist', input, true),
   /** How many creators the real market lists, for the first page's door. */
   realMarket: () => request<MarketOverview>('GET', '/api/real/market', undefined, true),
+  /** Staff: the whole waiting list as a file. */
+  waitlistCsvHref: `${API_BASE}/ops/waitlist.csv`,
 
   session: () => get<SessionInfo>('/api/session'),
   guest: () => post<{ user: Me }>('/api/auth/guest'),

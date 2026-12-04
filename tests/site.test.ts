@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type {
   MarketOverview,
   OfferingView,
+  OpsOverview,
   OrderResult,
   Portfolio,
   SecurityDetail,
@@ -22,7 +23,7 @@ import { startSite, type Site } from '../server/site'
 
 /**
  * The whole site through its one HTTP app: a demo market and a real market
- * side by side, and the demo rebuilding itself.
+ * side by side, the first page's waiting list, and the demo rebuilding itself.
  */
 
 const NOW = new Date('2026-11-30T15:00:00Z')
@@ -96,7 +97,7 @@ describe('two markets on one site', () => {
   it('says which markets are open', async () => {
     const info = await client().get<SiteInfo>('/api/site')
     expect(info.status).toBe(200)
-    expect(info.body).toMatchObject({ venues: ['demo', 'real'], showcase: 'demo', startingCashCents: 1_000_000 })
+    expect(info.body).toMatchObject({ venues: ['demo', 'real'], showcase: 'demo', waitlist: true, startingCashCents: 1_000_000 })
   })
 
   it('runs them as different markets', async () => {
@@ -226,6 +227,94 @@ describe('two markets on one site', () => {
   })
 })
 
+describe('the waiting list', () => {
+  it('takes creators and investors from the first page, into the real market only', async () => {
+    const c = client()
+    const creator = await c.post<{ ok: boolean }>('/api/waitlist', {
+      role: 'creator',
+      email: 'Maya@Example.com ',
+      name: 'Maya',
+      channel: 'youtube.com/@mayamakes',
+    })
+    expect(creator.status).toBe(200)
+    expect(creator.body).toEqual({ ok: true })
+    expect((await c.post('/api/waitlist', { role: 'investor', email: 'sam@example.com' })).status).toBe(200)
+
+    expect(await count('real', 'SELECT COUNT(*) AS n FROM waitlist')).toBe(2)
+    expect(await count('demo', 'SELECT COUNT(*) AS n FROM waitlist')).toBe(0)
+    const rows = await site.venue('real')!.platform.db.query('SELECT role, email, name, channel FROM waitlist ORDER BY id')
+    expect(rows).toEqual([
+      { role: 'creator', email: 'maya@example.com', name: 'Maya', channel: 'youtube.com/@mayamakes' },
+      { role: 'investor', email: 'sam@example.com', name: '', channel: '' },
+    ])
+  })
+
+  it('counts the same person once, and the answer does not say they were already there', async () => {
+    const c = client()
+    const again = await c.post<{ ok: boolean }>('/api/waitlist', { role: 'creator', email: 'maya@example.com', name: 'Someone else' })
+    expect(again.status).toBe(200)
+    expect(again.body).toEqual({ ok: true })
+    expect(await count('real', 'SELECT COUNT(*) AS n FROM waitlist')).toBe(2)
+    // The same person can wait as both.
+    expect((await c.post('/api/waitlist', { role: 'investor', email: 'maya@example.com' })).status).toBe(200)
+    expect(await count('real', 'SELECT COUNT(*) AS n FROM waitlist')).toBe(3)
+  })
+
+  it('refuses what is not an email address or a role', async () => {
+    const c = client()
+    expect((await c.post('/api/waitlist', { role: 'investor', email: 'not an email' })).status).toBe(400)
+    expect((await c.post('/api/waitlist', { role: 'whale', email: 'w@example.com' })).status).toBe(400)
+    expect((await c.post('/api/waitlist', { email: 'w@example.com' })).status).toBe(400)
+    expect(await count('real', 'SELECT COUNT(*) AS n FROM waitlist')).toBe(3)
+  })
+
+  it('is for staff eyes only', async () => {
+    expect((await client().get('/api/real/ops/waitlist.csv')).status).toBe(401)
+    const investor = client()
+    await investor.post('/api/real/auth/register', { email: 'bo@creatorx.test', password: 'correct horse battery', displayName: 'Bo' })
+    expect((await investor.get('/api/real/ops/waitlist.csv')).status).toBe(403)
+    expect((await investor.get('/api/real/ops/overview')).status).toBe(403)
+
+    // A formula in a name must not run when staff open the file in a spreadsheet.
+    await client().post('/api/waitlist', { role: 'creator', email: 'eve@example.com', name: '=HYPERLINK("http://evil.example")', channel: 'a "quoted", channel' })
+
+    const staff = await staffClient()
+    const overview = (await staff.get<OpsOverview>('/api/real/ops/overview')).body
+    expect(overview.waitlist).toMatchObject({ creators: 2, investors: 2, readable: true })
+    expect(overview.waitlist.entries.map((e) => `${e.role}:${e.email}`)).toEqual([
+      'creator:eve@example.com',
+      'investor:maya@example.com',
+      'investor:sam@example.com',
+      'creator:maya@example.com',
+    ])
+
+    const csv = await staff.get('/api/real/ops/waitlist.csv')
+    expect(csv.status).toBe(200)
+    expect(csv.type).toMatch(/text\/csv/)
+    const lines = csv.text.trim().split('\r\n')
+    expect(lines[0]).toBe('joined,role,email,name,channel')
+    expect(lines).toHaveLength(5)
+    expect(lines.some((l) => /,creator,maya@example\.com,Maya,youtube\.com\/@mayamakes$/.test(l))).toBe(true)
+    expect(lines.some((l) => l.endsWith(`,creator,eve@example.com,"'=HYPERLINK(""http://evil.example"")","a ""quoted"", channel"`))).toBe(true)
+  })
+
+  it('does not hand the list to a one-click demo staff account', async () => {
+    const c = client()
+    expect((await c.post('/api/demo/auth/demo', { persona: 'ops' })).status).toBe(200)
+    const overview = (await c.get<OpsOverview>('/api/demo/ops/overview')).body
+    expect(overview.waitlist).toMatchObject({ readable: false, entries: [] })
+    expect((await c.get('/api/demo/ops/waitlist.csv')).status).toBe(403)
+  })
+
+  it('slows down a flood from one address', async () => {
+    const c = client()
+    const statuses: number[] = []
+    for (let i = 0; i < 14; i++) statuses.push((await c.post('/api/waitlist', { role: 'investor', email: `flood${i}@example.com` })).status)
+    expect(statuses).toContain(200)
+    expect(statuses).toContain(429)
+  })
+})
+
 describe('the real market, end to end', () => {
   it('lists a real creator only after the four checks, is funded by people with accounts, and trades between them', async () => {
     const real = site.venue('real')!.platform
@@ -341,6 +430,7 @@ describe('the demo rebuilds itself', () => {
     const before = (await c.get<SessionInfo>('/api/demo/session')).body
     expect(before.user).not.toBeNull()
     const realBefore = (await c.get<SessionInfo>('/api/real/session')).body
+    const waiting = await count('real', 'SELECT COUNT(*) AS n FROM waitlist')
     const guests = await count('demo', 'SELECT COUNT(*) AS n FROM users WHERE is_guest')
     expect(guests).toBeGreaterThan(0)
 
@@ -360,6 +450,7 @@ describe('the demo rebuilds itself', () => {
     const realAfter = (await c.get<SessionInfo>('/api/real/session')).body
     expect(realAfter.world).toBe(realBefore.world)
     expect(realAfter.user).toMatchObject({ email: 'cy@creatorx.test' })
+    expect(await count('real', 'SELECT COUNT(*) AS n FROM waitlist')).toBe(waiting)
   })
 
   it('checks on its own: a young world stays, an old empty one goes, a watched one stays', async () => {
@@ -392,14 +483,21 @@ describe('the demo rebuilds itself', () => {
 })
 
 describe('a demo on its own', () => {
-  it('runs without the real market', async () => {
+  it('takes no waiting list: the demo is wiped as it ages, and addresses must not go with it', async () => {
     const alone = await startSite({ ...config, venues: ['demo'] }, { now: NOW, start: false })
     try {
       const get = async (path: string) => {
         const res = await alone.app.request(path)
         return { status: res.status, body: (await res.json()) as Record<string, unknown> }
       }
-      expect((await get('/api/site')).body).toMatchObject({ venues: ['demo'], showcase: 'demo' })
+      expect((await get('/api/site')).body).toMatchObject({ venues: ['demo'], showcase: 'demo', waitlist: false })
+      const join = await alone.app.request('/api/waitlist', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ role: 'investor', email: 'sam@example.com' }),
+      })
+      expect(join.status).toBe(404)
+      expect(Number((await alone.venue('demo')!.platform.db.query<{ n: number }>('SELECT COUNT(*) AS n FROM waitlist'))[0].n)).toBe(0)
       // The market itself is all there.
       expect((await get('/api/demo/session')).body).toMatchObject({ venue: 'demo' })
       expect((await get('/api/real/session')).status).toBe(404)

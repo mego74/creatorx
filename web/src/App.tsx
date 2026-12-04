@@ -201,7 +201,7 @@ export function App() {
                     <Route path="*" element={<NotFound />} />
                   </Route>
                 ) : (
-                  // The first page: the pitch and the two doors.
+                  // The first page: the pitch, the two doors and the waiting list.
                   <Route element={<Shell />}>
                     <Route index element={<Landing />} />
                     {['markets', 'c/:ticker', 'offerings', 'offerings/:id', 'portfolio', 'wallet', 'studio', 'ops'].map((path) => (

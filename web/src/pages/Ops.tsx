@@ -1,9 +1,9 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { Check, Copy, ExternalLink, Pause, Play, RefreshCw, X } from 'lucide-react'
+import { Check, Copy, Download, ExternalLink, Pause, Play, RefreshCw, X } from 'lucide-react'
 import { useState } from 'react'
-import { fmtBps, fmtInt, fmtUsd } from '@shared/format'
+import { fmtBps, fmtInt, fmtUsd, plural } from '@shared/format'
 import { periodLabel } from '@shared/time'
-import type { InviteView, JournalEntryView, PendingStatement, ReviewItem, RevenueMethod } from '@shared/types'
+import type { InviteView, JournalEntryView, PendingStatement, ReviewItem, RevenueMethod, WaitlistView } from '@shared/types'
 import { Money } from '@/components/Price'
 import { Empty, ErrorNote, PageSkeleton, SectionHead, Stamp, Stat } from '@/components/ui'
 import { AgreementSheet, COLLECTION_METHOD, Flags, recordLine } from '@/components/Verification'
@@ -374,6 +374,63 @@ function Invitations({ invites, inviteOnly, onDone }: { invites: InviteView[]; i
   )
 }
 
+/** People who left an address on the first page. Addresses are as typed: nothing has confirmed them. */
+function WaitingList({ list }: { list: WaitlistView }) {
+  const total = list.creators + list.investors
+  return (
+    <section className="mt-12">
+      <SectionHead kicker={`${plural(list.creators, 'creator')} · ${plural(list.investors, 'investor')}`} title="Waiting list">
+        {list.readable && total > 0 && (
+          <a className="btn btn-sm" href={api.waitlistCsvHref} download>
+            <Download size={13} />
+            Download all
+          </a>
+        )}
+      </SectionHead>
+      {!list.readable ? (
+        <p className="py-5 text-[13.5px] text-ink-3">
+          Anyone can open this demo desk with one click, so the addresses are not shown here. They are kept with the real market, for its staff.
+        </p>
+      ) : total === 0 ? (
+        <p className="py-5 text-[13.5px] text-ink-3">Nobody yet. People who leave their address on the first page appear here.</p>
+      ) : (
+        <>
+          <div className="scroll-x -mx-4 mt-3 md:mx-0">
+            <table className="sheet min-w-[560px] md:min-w-0">
+              <thead>
+                <tr>
+                  <th className="pl-4 md:pl-2.5">Joined</th>
+                  <th>As</th>
+                  <th>Email</th>
+                  <th>Name</th>
+                  <th className="pr-4 md:pr-2.5">Channel</th>
+                </tr>
+              </thead>
+              <tbody>
+                {list.entries.map((e) => (
+                  <tr key={`${e.role}:${e.email}`}>
+                    <td className="num pl-4 whitespace-nowrap text-ink-2 md:pl-2.5">{shortDateYear(e.joinedAt)}</td>
+                    <td>
+                      <span className="kicker">{e.role}</span>
+                    </td>
+                    <td className="num text-[13px]">{e.email}</td>
+                    <td className="text-[13px]">{e.name || <span className="text-ink-3">—</span>}</td>
+                    <td className="pr-4 text-[13px] break-all md:pr-2.5">{e.channel || <span className="text-ink-3">—</span>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="mt-2 text-[12px] leading-relaxed text-ink-3">
+            {total > list.entries.length ? `The latest ${list.entries.length} of ${fmtInt(total)}; the download has them all. ` : ''}
+            Addresses are as people typed them. Nothing has confirmed them, and a channel named here has not been checked.
+          </p>
+        </>
+      )}
+    </section>
+  )
+}
+
 export function Ops() {
   const { user, session, demo, openSignIn } = useSession()
   const admin = user?.role === 'admin'
@@ -572,6 +629,8 @@ export function Ops() {
       </section>
 
       <Invitations invites={data.invites} inviteOnly={session.inviteOnly} onDone={() => void qc.invalidateQueries({ queryKey: ['ops'] })} />
+
+      <WaitingList list={data.waitlist} />
 
       {data.statements.length > 0 && (
         <section className="mt-12">

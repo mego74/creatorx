@@ -11,7 +11,7 @@ import { useLiveNews, useSimNow } from '@/lib/live'
 import { useMarket, useOfferings } from '@/lib/queries'
 import { useSession } from '@/lib/session'
 import { cn, daysUntil, relativeDay } from '@/lib/util'
-import { venueHref } from '@/lib/venue'
+import { venueHref, WAITLIST_HREF } from '@/lib/venue'
 
 const NEWS_LABEL: Record<string, string> = {
   distribution: 'Payout',
@@ -112,7 +112,7 @@ function NothingListed({ offeringsOpen }: { offeringsOpen: number }) {
         </p>
         <div className="mt-7 border-t-[1.5px] border-ink text-[14.5px]">
           {[
-            ['Want to invest', offeringsOpen > 0 ? 'An offering is open now: back it before it lists' : 'Open an account now and be ready when the first creator lists'],
+            ['Want to invest', offeringsOpen > 0 ? 'An offering is open now: back it before it lists' : 'Join the waiting list and hear when the first creator lists'],
             ['A creator', 'Apply in the Studio. It shows what the money will cost you before you commit'],
             ['Just looking', 'The demo has eighteen invented creators, play money and a fast clock'],
           ].map(([k, v]) => (
@@ -123,12 +123,16 @@ function NothingListed({ offeringsOpen }: { offeringsOpen: number }) {
           ))}
         </div>
         <div className="mt-7 flex flex-wrap gap-3">
-          {offeringsOpen > 0 && (
+          {offeringsOpen > 0 ? (
             <Link className="btn btn-ink btn-lg" to="/offerings">
               See the open offering
             </Link>
+          ) : (
+            <a className="btn btn-ink btn-lg" href={WAITLIST_HREF}>
+              Join the waiting list
+            </a>
           )}
-          <Link className={offeringsOpen > 0 ? 'btn btn-lg' : 'btn btn-ink btn-lg'} to="/studio">
+          <Link className="btn btn-lg" to="/studio">
             Apply as a creator
           </Link>
           <a className="btn btn-lg" href={venueHref('demo')}>

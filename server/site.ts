@@ -4,6 +4,7 @@
  *   /api/demo/…   the demo: invented creators, a fast clock, one-click play accounts
  *   /api/real/…   the real market: people sign in, only checked creators are listed, real time
  *   /api/home/…   whichever market the first page shows prices from (the demo)
+ *   /api/waitlist the first page's waiting list, kept with the real market
  *
  * Each market is a complete exchange of its own: its own database, accounts,
  * ledger and sign-in cookie. Nothing is shared, so play money can never reach
@@ -94,6 +95,9 @@ export async function startSite(config: SiteConfig, opts: Pick<StartOptions, 'no
   }
 
   const showcase: VenueId = config.venues.includes('demo') ? 'demo' : 'real'
+  // The waiting list is real people's addresses. It is kept with the real market and nowhere else:
+  // a demo on its own takes none, because the demo's database is wiped whenever it is rebuilt.
+  const waitlist = config.venues.includes('real')
 
   // ------------------------------------------------------------- demo ----
   const rebuildDemo = async (reason: string): Promise<void> => {
@@ -186,7 +190,7 @@ export async function startSite(config: SiteConfig, opts: Pick<StartOptions, 'no
 
   app.get('/api/site', (c) => {
     c.header('Cache-Control', 'no-store')
-    return c.json<SiteInfo>({ venues: [...config.venues], showcase, startingCashCents: config.startingCashCents })
+    return c.json<SiteInfo>({ venues: [...config.venues], showcase, waitlist, startingCashCents: config.startingCashCents })
   })
 
   // One answer for whoever watches the process. A demo that is rebuilding is not a reason to restart it.
@@ -213,6 +217,7 @@ export async function startSite(config: SiteConfig, opts: Pick<StartOptions, 'no
   })
 
   app.all('/api/home/*', (c) => forward(c, showcase, rest(c, 'home')))
+  app.all('/api/waitlist', (c) => (waitlist ? forward(c, 'real', '/waitlist') : noSuch()))
   app.all('/api/:venue/*', (c) => {
     const id = c.req.param('venue')
     return id === 'demo' || id === 'real' ? forward(c, id, rest(c, id)) : noSuch()
