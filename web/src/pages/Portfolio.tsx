@@ -111,7 +111,7 @@ function Watchlist() {
       <div className="kicker border-b-[1.5px] border-ink pb-2">Watching</div>
       {list.map((s) => (
         <Link key={s.ticker} to={`/c/${s.ticker}`} className="flex items-center justify-between gap-3 border-b border-rule py-2.5 hover:bg-paper-2">
-          <CreatorLine creator={s.creator} ticker={s.ticker} size={30} link={false} />
+          <CreatorLine creator={s.creator} ticker={s.ticker} subscribers={s.subscribers} size={30} link={false} />
           <span className="flex items-center gap-3">
             <Spark values={s.spark} width={60} height={22} />
             <span className="w-[72px] text-right text-[13px]">

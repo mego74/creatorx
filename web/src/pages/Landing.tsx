@@ -312,7 +312,7 @@ export function Landing() {
             {(board.length ? board : Array.from<SecuritySummary | null>({ length: 6 }).fill(null)).map((s: SecuritySummary | null, i) =>
               s ? (
                 <MarketLink key={s.ticker} to={`/c/${s.ticker}`} className="flex items-center justify-between gap-4 border-b border-rule py-3 hover:bg-paper-2">
-                  <CreatorLine creator={s.creator} ticker={s.ticker} link={false} />
+                  <CreatorLine creator={s.creator} ticker={s.ticker} subscribers={s.subscribers} link={false} />
                   <span className="flex items-center gap-4">
                     <Spark values={s.spark} className="hidden xs:block" />
                     <span className="w-[86px] text-right text-[13.5px]">

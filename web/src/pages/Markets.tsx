@@ -87,7 +87,7 @@ function Mover({ title, hint, items, value }: { title: string; hint: string; ite
       </div>
       {items.map((s) => (
         <Link key={s.ticker} to={`/c/${s.ticker}`} className="flex items-center justify-between gap-3 border-b border-rule py-2 last:border-0 hover:bg-paper-2">
-          <CreatorLine creator={s.creator} ticker={s.ticker} size={30} link={false} />
+          <CreatorLine creator={s.creator} ticker={s.ticker} subscribers={s.subscribers} size={30} link={false} />
           <span className="text-right text-[13px]">{value(s)}</span>
         </Link>
       ))}
@@ -328,8 +328,8 @@ export function Markets() {
             <tbody>
               {rows.map((s) => (
                 <tr key={s.ticker} className="link" onClick={() => navigate(`/c/${s.ticker}`)}>
-                  <td className="max-w-[230px] pl-4 md:pl-2.5">
-                    <CreatorLine creator={s.creator} ticker={s.ticker} />
+                  <td className="max-w-[230px] pl-4 md:max-w-[290px] md:pl-2.5">
+                    <CreatorLine creator={s.creator} ticker={s.ticker} subscribers={s.subscribers} />
                   </td>
                   <td className="r font-medium">
                     <LivePrice ticker={s.ticker} fallback={s.priceCents} />

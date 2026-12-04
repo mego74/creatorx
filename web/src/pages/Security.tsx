@@ -449,6 +449,11 @@ export function Security() {
                 <span>{sec.creator.handle}</span>
               </div>
               <h1 className="display mt-1.5 text-[38px] md:text-[52px]">{sec.creator.name}</h1>
+              {sec.subscribers > 0 && (
+                <p className="mt-1.5 text-[14px] text-ink-2">
+                  <span className="num font-semibold text-ink">{fmtCompact(sec.subscribers)}</span> subscribers across platforms
+                </p>
+              )}
             </div>
             <div className="flex shrink-0 flex-col items-end gap-2 pt-1">
               {sec.verification.simulated ? (

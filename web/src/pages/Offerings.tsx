@@ -1,6 +1,6 @@
 import { ArrowRight } from 'lucide-react'
 import { Link } from 'react-router'
-import { fmtBps, fmtInt, fmtUsd, plural } from '@shared/format'
+import { fmtBps, fmtCompact, fmtInt, fmtUsd, plural } from '@shared/format'
 import type { OfferingView } from '@shared/types'
 import { Seal } from '@/components/Seal'
 import { CreatorLine, Empty, ErrorNote, PageSkeleton, SectionHead, Stamp } from '@/components/ui'
@@ -60,7 +60,10 @@ function Poster({ o }: { o: OfferingView }) {
         <div className="min-w-0">
           <div className="num text-[12px] font-semibold text-ink-2">{o.ticker}</div>
           <h3 className="display mt-0.5 text-[28px] leading-none">{o.creator.name}</h3>
-          <div className="kicker mt-1.5">{o.creator.category}</div>
+          <div className="kicker mt-1.5">
+            {o.subscribers > 0 && `${fmtCompact(o.subscribers)} subscribers · `}
+            {o.creator.category}
+          </div>
         </div>
       </div>
       <p className="serif mt-4 text-[15.5px] leading-snug text-ink-2 italic">{o.creator.tagline}</p>
@@ -107,7 +110,7 @@ function Row({ o }: { o: OfferingView }) {
   const closed = o.status === 'funded' || o.status === 'failed'
   return (
     <Link to={o.status === 'funded' ? `/c/${o.ticker}` : `/offerings/${o.id}`} className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-rule py-3.5 hover:bg-paper-2">
-      <CreatorLine creator={o.creator} ticker={o.ticker} link={false} size={40} />
+      <CreatorLine creator={o.creator} ticker={o.ticker} subscribers={o.subscribers} link={false} size={40} />
       <div className="flex items-center gap-6 text-[13px]">
         <span className="num hidden text-ink-2 sm:inline">
           {fmtBps(o.revenueShareBps, { decimals: 0 })} · {o.termMonths} mo · {fmtUsd(o.priceCents)}

@@ -249,6 +249,7 @@ export function OfferingDetail() {
               <p className="mt-3 text-[14px] leading-relaxed text-ink-2">{o.creator.bio}</p>
               <div className="kicker mt-4">
                 {o.creator.category} · {o.creator.handle}
+                {o.subscribers > 0 && ` · ${fmtCompact(o.subscribers)} subscribers`}
               </div>
             </section>
             <section>

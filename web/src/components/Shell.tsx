@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Bell, Briefcase, ChartCandlestick, Clapperboard, LogOut, Moon, Search, ShieldCheck, Sun, Ticket, User, Wallet } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router'
-import { fmtBps, fmtUsd } from '@shared/format'
+import { fmtBps, fmtCompact, fmtUsd } from '@shared/format'
 import type { SecuritySummary } from '@shared/types'
 import { api } from '@/lib/api'
 import { useClock, useQuote, useSimNow, useStreamStatus } from '@/lib/live'
@@ -130,7 +130,10 @@ function SearchBox() {
               <Seal ticker={s.ticker} hue={s.creator.hue} size={28} />
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[13px] font-semibold">{s.creator.name}</span>
-                <span className="num block text-[11px] text-ink-3">{s.ticker}</span>
+                <span className="num block truncate text-[11px] text-ink-3">
+                  {s.ticker}
+                  {s.subscribers > 0 && ` · ${fmtCompact(s.subscribers)} subscribers`}
+                </span>
               </span>
               <span className="num text-[12.5px]">{fmtUsd(s.priceCents)}</span>
             </button>

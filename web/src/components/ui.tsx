@@ -2,6 +2,7 @@ import { X } from 'lucide-react'
 import { useEffect, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Link } from 'react-router'
+import { fmtCompact } from '@shared/format'
 import type { CreatorCard } from '@shared/types'
 import { ApiFailure } from '@/lib/api'
 import { cn } from '@/lib/util'
@@ -114,18 +115,21 @@ export function PageSkeleton() {
   )
 }
 
-/** Seal, name and ticker: how a creator is shown in every list. */
+/** Seal, name, ticker and audience: how a creator is shown in every list. */
 export function CreatorLine({
   creator,
   ticker,
   size = 36,
   sub,
+  subscribers,
   link = true,
 }: {
   creator: CreatorCard
   ticker: string
   size?: number
   sub?: ReactNode
+  /** How many people follow the creator, across platforms. Shown ahead of the category, which is what gets cut short in a narrow list. */
+  subscribers?: number
   link?: boolean
 }) {
   const body = (
@@ -136,7 +140,17 @@ export function CreatorLine({
         <span className="mt-0.5 block truncate text-[11.5px] leading-tight text-ink-3">
           <span className="num font-medium text-ink-2">{ticker}</span>
           <span className="mx-1.5">·</span>
-          {sub ?? creator.category}
+          {sub ?? (
+            <>
+              {subscribers ? (
+                <>
+                  <span className="num font-medium text-ink-2">{fmtCompact(subscribers)}</span> subscribers
+                  <span className="mx-1.5">·</span>
+                </>
+              ) : null}
+              {creator.category}
+            </>
+          )}
         </span>
       </span>
     </span>
