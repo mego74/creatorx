@@ -26,7 +26,7 @@ Open http://localhost:5173. The first page has the pitch, a waiting list (creato
 | Money | A fixed $10,000 of play money, no top-ups | The same fixed stake, in paper money |
 | Other traders | A market maker and 24 simulated investors | Whoever else has signed up |
 | Clock | A market day every 8 seconds, paused when nobody is connected | Real time |
-| Staff | An automated reviewer; **Operations desk (demo)** in the sign-in sheet opens the books | The `ADMIN_EMAIL` account checks and approves each creator |
+| Staff | An automated reviewer. Visitors cannot open the operations desk; `DEMO_OPS=true` adds a one-click way in, for showing it off | The `ADMIN_EMAIL` account checks and approves each creator |
 
 The two are separate exchanges inside one server: each has its own database (`./data/demo`, `./data/real`), accounts, ledger and sign-in. Play money cannot reach the real market's books.
 
@@ -125,7 +125,7 @@ Copy `.env.example` to `.env`. The ones that matter:
 | `VENUES` | `demo,real` | Which markets to run. `demo` or `real` runs one on its own. |
 | `DEMO_DATABASE_URL` | *(empty)* | A Postgres server for the demo. Empty keeps the demo on the embedded database even when `DATABASE_URL` is set. It is wiped whenever the demo rebuilds, so it must not be the real market's. |
 | `DEMO_WORLD_MONTHS` | `12` | The demo is rebuilt once it is this many market months old and nobody is in it. |
-| `DEMO_OPS` | on locally, **off in production** | The one-click sign-in to the demo's operations desk. Anyone who has it can pause the demo, so a public site keeps it shut. |
+| `DEMO_OPS` | `false` | `true` adds a one-click sign-in to the demo's operations desk, for showing the desk off. Anyone who has it can pause the demo, so it is off unless you turn it on. |
 | `PAPER_TOP_UPS` | `false` | `true` lets people add paper money beyond the starting stake. |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | *(unset)* | The real market's operations login, ensured at boot. Without it nobody can check or approve a creator. If an account with that email already exists it is taken over and signed out everywhere. |
 | `STUDIO_INVITE_ONLY` | `false` | Only creators holding an invitation code from the Operations desk can apply to list. |

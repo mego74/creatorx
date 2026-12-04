@@ -18,7 +18,7 @@ const schema = z.object({
   DATA_DIR: z.string().default('./data'),
   VENUES: z.string().optional(),
   DEMO_DATABASE_URL: z.string().optional(),
-  DEMO_OPS: z.string().optional(),
+  DEMO_OPS: flag(false),
   DEMO_WORLD_MONTHS: z.coerce.number().int().min(1).max(600).default(12),
   PAPER_TOP_UPS: flag(false),
   ADMIN_EMAIL: z.email().optional(),
@@ -55,7 +55,7 @@ export interface Config {
   venue: VenueId | null
   /** One-click guest and demo-portfolio sign-ins, and an automated reviewer for creator applications. */
   demoMode: boolean
-  /** One-click sign-in to the demo's operations desk. Off on a public demo: it can pause the market. */
+  /** One-click sign-in to the demo's operations desk. Off unless asked for: whoever has it can pause the market. */
   demoOps: boolean
   /** Build the invented creators, their two years of history and the simulated traders on first start. */
   invented: boolean
@@ -93,7 +93,6 @@ export interface SiteConfig extends Config {
 }
 
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]']
-const truthy = (v: string) => ['1', 'true', 'yes', 'on'].includes(v.toLowerCase())
 
 function parseVenues(value: string | undefined): VenueId[] {
   if (value === undefined) return [...VENUE_IDS]
@@ -145,8 +144,8 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): SiteConfig 
     // What follows describes a single market; venueConfig() turns it into the demo or the real one.
     venue: null,
     demoMode: true,
-    // Anyone who can open the demo's operations desk can pause its market, so on a public site it stays shut.
-    demoOps: e.DEMO_OPS === undefined ? e.NODE_ENV !== 'production' : truthy(e.DEMO_OPS),
+    // Anyone who can open the demo's operations desk can pause its market, so it stays shut unless asked for.
+    demoOps: e.DEMO_OPS,
     invented: true,
     paperTopUps: e.PAPER_TOP_UPS,
     sessionCookie: 'cx_session',

@@ -66,9 +66,11 @@ describe('configuration', () => {
     expect(() => loadConfig({ VENUES: ' ' })).toThrow(/VENUES/)
   })
 
-  it('closes the one-click staff sign-in on a public demo unless asked', () => {
-    expect(venueConfig(loadConfig({}), 'demo').demoOps).toBe(true)
+  it('keeps the one-click staff sign-in to the demo desk shut unless asked', () => {
+    // Visitors have no business at the operations desk, on this machine or on a public site.
+    expect(venueConfig(loadConfig({}), 'demo').demoOps).toBe(false)
     expect(venueConfig(loadConfig({ NODE_ENV: 'production' }), 'demo').demoOps).toBe(false)
+    expect(venueConfig(loadConfig({ DEMO_OPS: 'true' }), 'demo').demoOps).toBe(true)
     expect(venueConfig(loadConfig({ NODE_ENV: 'production', DEMO_OPS: 'true' }), 'demo').demoOps).toBe(true)
     expect(venueConfig(loadConfig({ DEMO_OPS: 'false' }), 'demo').demoOps).toBe(false)
   })
