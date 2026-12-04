@@ -378,7 +378,7 @@ function PositionCard({ sec }: { sec: SecurityDetail }) {
 export function Security() {
   const { ticker = '' } = useParams()
   const t = ticker.toUpperCase()
-  const { user, openSignIn } = useSession()
+  const { user, session, openSignIn } = useSession()
   const { data: sec, error, refetch } = useSecurity(t)
   const { data: f } = useFundamentals(t)
   const watch = useToggleWatch(t)
@@ -460,7 +460,7 @@ export function Security() {
               )}
               <button
                 className="btn btn-ghost btn-sm gap-1.5 px-2"
-                onClick={() => (user ? watch.mutate(!sec.watching) : openSignIn('Sign in to keep a watchlist'))}
+                onClick={() => (user ? watch.mutate(!sec.watching) : openSignIn(session.demoMode ? 'Play money to keep a watchlist' : 'Sign in to keep a watchlist'))}
                 aria-pressed={sec.watching}
               >
                 <Star size={15} className={sec.watching ? 'fill-mark text-ink' : ''} />

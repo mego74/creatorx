@@ -31,7 +31,7 @@ export type VenueId = 'demo' | 'real'
 
 /** What the first page needs to know about the site as a whole. */
 export interface SiteInfo {
-  /** The markets that are open. */
+  /** The markets people can go into. The real market is left out until it opens, even while it takes the waiting list. */
   venues: VenueId[]
   /** The market the first page shows prices from. */
   showcase: VenueId
@@ -45,6 +45,8 @@ export interface SessionInfo {
   user: Me | null
   /** Which market this is; null when the server runs a single unnamed one. */
   venue: VenueId | null
+  /** People can open accounts and sign in here. False for the real market until it opens: only its staff sign in. */
+  open: boolean
   /** Changes when the demo market is rebuilt: everything the page knew about the old one is gone. */
   world: string
   /** The market clock is the wall clock (no fast-forward, no simulated traders). */

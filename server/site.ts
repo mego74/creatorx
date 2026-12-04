@@ -2,7 +2,8 @@
  * The whole site: two markets side by side behind one HTTP app.
  *
  *   /api/demo/…   the demo: invented creators, a fast clock, one-click play accounts
- *   /api/real/…   the real market: people sign in, only checked creators are listed, real time
+ *   /api/real/…   the real market: people sign in, only checked creators are listed, real time.
+ *                 Until it is opened it signs in nobody but its staff.
  *   /api/home/…   whichever market the first page shows prices from (the demo)
  *   /api/waitlist the first page's waiting list, kept with the real market
  *
@@ -98,6 +99,9 @@ export async function startSite(config: SiteConfig, opts: Pick<StartOptions, 'no
   // The waiting list is real people's addresses. It is kept with the real market and nowhere else:
   // a demo on its own takes none, because the demo's database is wiped whenever it is rebuilt.
   const waitlist = config.venues.includes('real')
+  // The markets the pages send people to. The real market runs from the start, to keep the waiting
+  // list and let its staff in, but nobody is pointed at it until it has opened.
+  const entered = config.venues.filter((id) => id === 'demo' || config.realOpen)
 
   // ------------------------------------------------------------- demo ----
   const rebuildDemo = async (reason: string): Promise<void> => {
@@ -190,7 +194,7 @@ export async function startSite(config: SiteConfig, opts: Pick<StartOptions, 'no
 
   app.get('/api/site', (c) => {
     c.header('Cache-Control', 'no-store')
-    return c.json<SiteInfo>({ venues: [...config.venues], showcase, waitlist, startingCashCents: config.startingCashCents })
+    return c.json<SiteInfo>({ venues: entered, showcase, waitlist, startingCashCents: config.startingCashCents })
   })
 
   // One answer for whoever watches the process. A demo that is rebuilding is not a reason to restart it.

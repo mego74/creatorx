@@ -17,6 +17,7 @@ const schema = z.object({
   PG_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
   DATA_DIR: z.string().default('./data'),
   VENUES: z.string().optional(),
+  REAL_MARKET_OPEN: flag(false),
   DEMO_DATABASE_URL: z.string().optional(),
   DEMO_OPS: flag(false),
   DEMO_WORLD_MONTHS: z.coerce.number().int().min(1).max(600).default(12),
@@ -39,7 +40,8 @@ const schema = z.object({
 /**
  * The site runs two markets side by side, each with its own database, accounts and books:
  * the demo (invented creators, a fast clock, one-click play accounts) and the real market
- * (people sign in, only checked creators are listed, real time).
+ * (people sign in, only checked creators are listed, real time). Until the real market is
+ * opened it takes a waiting list instead of accounts, and only its staff can sign in.
  */
 export type VenueId = 'demo' | 'real'
 export const VENUE_IDS: VenueId[] = ['demo', 'real']
@@ -57,6 +59,11 @@ export interface Config {
   demoMode: boolean
   /** One-click sign-in to the demo's operations desk. Off unless asked for: whoever has it can pause the market. */
   demoOps: boolean
+  /**
+   * People can open accounts and sign in. Off, the market is not open yet: it opens no accounts
+   * and signs in nobody but its staff, whatever sign-ins are left over from before.
+   */
+  open: boolean
   /** Build the invented creators, their two years of history and the simulated traders on first start. */
   invented: boolean
   /** Let people add paper money on top of their starting stake. Off: everyone has the same fixed stake. */
@@ -90,6 +97,8 @@ export interface SiteConfig extends Config {
   demoDatabaseUrl?: string
   /** The demo market is rebuilt once it is this many market months old and nobody is in it. */
   demoWorldMonths: number
+  /** The real market is open to the public. Off, the site offers the demo and the waiting list only. */
+  realOpen: boolean
 }
 
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]']
@@ -141,11 +150,13 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): SiteConfig 
     venues: parseVenues(e.VENUES),
     demoDatabaseUrl: e.DEMO_DATABASE_URL,
     demoWorldMonths: e.DEMO_WORLD_MONTHS,
+    realOpen: e.REAL_MARKET_OPEN,
     // What follows describes a single market; venueConfig() turns it into the demo or the real one.
     venue: null,
     demoMode: true,
     // Anyone who can open the demo's operations desk can pause its market, so it stays shut unless asked for.
     demoOps: e.DEMO_OPS,
+    open: true,
     invented: true,
     paperTopUps: e.PAPER_TOP_UPS,
     sessionCookie: 'cx_session',
@@ -169,7 +180,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): SiteConfig 
 
 /** The settings one of the two markets runs with. */
 export function venueConfig(site: SiteConfig, id: VenueId): Config {
-  const { venues: _venues, demoDatabaseUrl, demoWorldMonths: _months, ...shared } = site
+  const { venues: _venues, demoDatabaseUrl, demoWorldMonths: _months, realOpen, ...shared } = site
   // Each market gets its own folder. In memory (tests) there is nothing to split.
   const dataDir = site.dataDir === ':memory:' ? site.dataDir : join(site.dataDir, id)
   if (id === 'demo') {
@@ -179,6 +190,8 @@ export function venueConfig(site: SiteConfig, id: VenueId): Config {
       databaseUrl: demoDatabaseUrl,
       dataDir,
       demoMode: true,
+      // The demo is always open: it is what people play with while the real market is not.
+      open: true,
       invented: true,
       sessionCookie: 'cx_demo',
       // The staff login and the invitation rule are the real market's. The demo reviews itself.
@@ -193,6 +206,7 @@ export function venueConfig(site: SiteConfig, id: VenueId): Config {
     dataDir,
     demoMode: false,
     demoOps: false,
+    open: realOpen,
     invented: false,
     sessionCookie: 'cx_real',
     // Real time, and no simulated traders: the clock is the wall clock and never pauses.
@@ -209,6 +223,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     venue: null,
     demoMode: true,
     demoOps: true,
+    open: true,
     invented: true,
     paperTopUps: true,
     sessionCookie: 'cx_session',

@@ -9,6 +9,16 @@ describe('configuration', () => {
     expect(c.sim).toMatchObject({ secondsPerDay: 8, autoPause: true })
     // Both markets run, and nobody can print themselves more paper money.
     expect(c).toMatchObject({ venues: ['demo', 'real'], paperTopUps: false, demoWorldMonths: 12 })
+    // The real market is not open to the public until it is told to be.
+    expect(c.realOpen).toBe(false)
+  })
+
+  it('keeps the real market shut until it is opened, and never shuts the demo', () => {
+    expect(venueConfig(loadConfig({}), 'real').open).toBe(false)
+    expect(venueConfig(loadConfig({ REAL_MARKET_OPEN: 'false' }), 'real').open).toBe(false)
+    expect(venueConfig(loadConfig({ REAL_MARKET_OPEN: 'true' }), 'real').open).toBe(true)
+    expect(venueConfig(loadConfig({}), 'demo').open).toBe(true)
+    expect(venueConfig(loadConfig({ REAL_MARKET_OPEN: 'false' }), 'demo').open).toBe(true)
   })
 
   it('runs the demo as a play market: invented creators, fast clock, one-click accounts, a fixed stake', () => {

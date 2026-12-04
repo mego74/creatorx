@@ -2,9 +2,10 @@ import { ArrowRight, Briefcase, Coins, Mail } from 'lucide-react'
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { fmtUsd } from '@shared/format'
+import { useSite } from '@/lib/queries'
 import { useSession } from '@/lib/session'
 import { useToast } from '@/lib/toast'
-import { venueHref } from '@/lib/venue'
+import { venueHref, WAITLIST_HREF } from '@/lib/venue'
 import { Sheet } from './ui'
 
 function Door({
@@ -40,6 +41,7 @@ function Door({
 
 export function SignInSheet() {
   const s = useSession()
+  const { data: site } = useSite()
   const toast = useToast()
   const navigate = useNavigate()
   const [view, setView] = useState<'doors' | 'email'>('doors')
@@ -118,11 +120,26 @@ export function SignInSheet() {
           {error && <p className="pt-1 text-[13px] text-down">{error}</p>}
           {playOnly && (
             <p className="pt-2 text-[12px] leading-relaxed text-ink-3">
-              The demo starts over from time to time and play accounts go with it. For an account you keep, use the{' '}
-              <a className="underline underline-offset-2 hover:text-ink" href={venueHref('real')}>
-                real market
-              </a>
-              .
+              The demo starts over from time to time and play accounts go with it.
+              {site?.venues.includes('real') ? (
+                <>
+                  {' '}
+                  For an account you keep, use the{' '}
+                  <a className="underline underline-offset-2 hover:text-ink" href={venueHref('real')}>
+                    real market
+                  </a>
+                  .
+                </>
+              ) : site?.waitlist ? (
+                <>
+                  {' '}
+                  The real market is not open yet:{' '}
+                  <a className="underline underline-offset-2 hover:text-ink" href={WAITLIST_HREF}>
+                    join the waiting list
+                  </a>{' '}
+                  to hear when it is.
+                </>
+              ) : null}
             </p>
           )}
           <div className="flex items-center justify-between pt-3 text-[12px] text-ink-3">

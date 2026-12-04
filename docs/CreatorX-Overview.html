@@ -93,7 +93,7 @@
 
   <div class="facts">
     <div class="fact"><div class="k">Status</div><div class="v">Working</div><div class="s">full exchange, paper money</div></div>
-    <div class="fact"><div class="k">Automated tests</div><div class="v">172</div><div class="s">16 files, all passing</div></div>
+    <div class="fact"><div class="k">Automated tests</div><div class="v">178</div><div class="s">16 files, all passing</div></div>
     <div class="fact"><div class="k">Code</div><div class="v">TypeScript</div><div class="s">server, web and model</div></div>
     <div class="fact"><div class="k">Runs with</div><div class="v">1 command</div><div class="s"><span class="mono">npm run dev</span>, no database to install</div></div>
   </div>
@@ -217,8 +217,8 @@
         <li>Demo: 18 invented creators, 25 bots, 8 s per day</li>
         <li>Demo: one click in, a fixed $10,000 of play money</li>
         <li>Demo: pauses when empty, rebuilt when old</li>
-        <li>Real: email accounts, checked creators only</li>
-        <li>Real: real time, no bots, starts empty</li>
+        <li>Real: shut for now: waiting list, staff only</li>
+        <li>Real: once open, email accounts, no bots</li>
       </ul>
       <h3>Stack</h3>
       <table>
@@ -377,7 +377,7 @@
       <table>
         <tr><td class="mono">npm install</td><td>Once</td></tr>
         <tr><td class="mono">npm run dev</td><td>Web on :5173, API on :8787</td></tr>
-        <tr><td class="mono">npm run check</td><td>Types, 172 tests, production build</td></tr>
+        <tr><td class="mono">npm run check</td><td>Types, 178 tests, production build</td></tr>
         <tr><td class="mono">npm run reset</td><td>Fresh demo market (stop the app first)</td></tr>
         <tr><td class="mono">npm start</td><td>Production: one process serves API and web</td></tr>
       </table>
@@ -385,6 +385,7 @@
       <table>
         <tr><td class="mono">DATABASE_URL</td><td>Postgres server. Empty = embedded</td></tr>
         <tr><td class="mono">VENUES</td><td><span class="mono">demo</span>, <span class="mono">real</span> or both (the default)</td></tr>
+        <tr><td class="mono">REAL_MARKET_OPEN</td><td>Opens the real market (off)</td></tr>
         <tr><td class="mono">ADMIN_EMAIL / _PASSWORD</td><td>The operations login</td></tr>
         <tr><td class="mono">STUDIO_INVITE_ONLY</td><td>Applications by invitation</td></tr>
         <tr><td class="mono">DEMO_WORLD_MONTHS</td><td>Age at which the demo is rebuilt (12)</td></tr>
@@ -392,7 +393,7 @@
         <tr><td class="mono">ALLOWED_HOSTS</td><td>Your domain</td></tr>
       </table>
       <h3>Main screens</h3>
-      <p style="font-size:8.6pt; color: var(--ink-2)">First page (two doors, waiting list) · Markets · Security (chart, book, ticket, contract) · Offerings · Portfolio · Wallet · Creator Studio · Operations desk</p>
+      <p style="font-size:8.6pt; color: var(--ink-2)">First page (demo, waiting list) · Markets · Security (chart, book, ticket, contract) · Offerings · Portfolio · Wallet · Creator Studio · Operations desk</p>
     </div>
     <div>
       <h3>Real or simulated</h3>

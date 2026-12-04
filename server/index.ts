@@ -23,7 +23,7 @@ configureLogger(config.logLevel, config.env === 'production')
 const site = await startSite(config).catch(refuseToStart)
 
 if (config.venues.includes('real') && !config.admin) {
-  log.warn('the real market has no operations account: nobody can check or approve a creator. Set ADMIN_EMAIL and ADMIN_PASSWORD.')
+  log.warn('the real market has no operations account: nobody can read the waiting list or approve a creator. Set ADMIN_EMAIL and ADMIN_PASSWORD.')
 }
 
 const server = serve(
@@ -32,7 +32,9 @@ const server = serve(
     log.info('CreatorX is up', {
       port: info.port,
       demo: site.venue('demo') ? `${site.venue('demo')!.platform.db.kind} database, 1 day ≈ ${config.sim.secondsPerDay}s` : 'off',
-      real: site.venue('real') ? `${site.venue('real')!.platform.db.kind} database, real time` : 'off',
+      real: site.venue('real')
+        ? `${site.venue('real')!.platform.db.kind} database, real time, ${config.realOpen ? 'open' : 'not open yet: waiting list and staff only'}`
+        : 'off',
     })
   },
 )

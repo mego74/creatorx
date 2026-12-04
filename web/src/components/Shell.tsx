@@ -250,10 +250,10 @@ function LiveBadge() {
   )
 }
 
-/** The two markets, side by side. Crossing over reloads the page: they share nothing. */
+/** The two markets, side by side, once both are open. Crossing over reloads the page: they share nothing. */
 function VenueSwitch({ className }: { className?: string }) {
   const { data: site } = useSite()
-  const venues = site?.venues ?? (['demo', 'real'] as const)
+  const venues = site?.venues ?? []
   if (venues.length < 2) return null
   return (
     <div className={cn('seg', className)} role="navigation" aria-label="Demo or real market">
@@ -436,7 +436,7 @@ function Masthead() {
 }
 
 function MobileTabs() {
-  const { user, openSignIn } = useSession()
+  const { user, session, openSignIn } = useSession()
   if (!VENUE) return null
   return (
     <nav className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t-[1.5px] border-ink bg-paper pb-[env(safe-area-inset-bottom)] md:hidden" aria-label="Main">
@@ -462,7 +462,7 @@ function MobileTabs() {
       ) : (
         <button className="flex h-14 flex-col items-center justify-center gap-1 text-[10px] font-semibold text-ink-3" onClick={() => openSignIn()}>
           <User size={19} strokeWidth={1.8} />
-          Sign in
+          {session.demoMode ? 'Play' : 'Sign in'}
         </button>
       )}
     </nav>
@@ -472,6 +472,7 @@ function MobileTabs() {
 function Footer() {
   const { data: site } = useSite()
   const waitlist = site?.waitlist ?? true
+  const venues = site?.venues ?? []
   return (
     <footer className="mx-auto mt-16 w-full max-w-[1240px] px-4 pb-8 md:px-6">
       <div className="double-rule" />
@@ -488,7 +489,7 @@ function Footer() {
           </p>
         </div>
         <div>
-          <div className="kicker mb-2">{VENUE ? VENUE_NAME[VENUE] : 'Two ways in'}</div>
+          <div className="kicker mb-2">{VENUE ? VENUE_NAME[VENUE] : 'Ways in'}</div>
           {VENUE ? (
             <ul className="space-y-1">
               <li>
@@ -516,20 +517,24 @@ function Footer() {
             </ul>
           ) : (
             <ul className="space-y-1">
-              <li>
-                <a className="hover:underline" href={venueHref('demo')}>
-                  The demo: play money, invented creators
-                </a>
-              </li>
-              <li>
-                <a className="hover:underline" href={venueHref('real')}>
-                  The real market: your account, checked creators
-                </a>
-              </li>
+              {venues.includes('demo') && (
+                <li>
+                  <a className="hover:underline" href={venueHref('demo')}>
+                    The demo: play money, invented creators
+                  </a>
+                </li>
+              )}
+              {venues.includes('real') && (
+                <li>
+                  <a className="hover:underline" href={venueHref('real')}>
+                    The real market: your account, checked creators
+                  </a>
+                </li>
+              )}
               {waitlist && (
                 <li>
                   <a className="hover:underline" href={WAITLIST_HREF}>
-                    Waiting list
+                    {venues.includes('real') ? 'Waiting list' : 'The waiting list: hear when the real market opens'}
                   </a>
                 </li>
               )}

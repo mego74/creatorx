@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { ArrowRight } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { fmtBps, fmtInt, fmtUsd, plural } from '@shared/format'
 import { investorPool } from '@shared/money'
 import type { SecuritySummary } from '@shared/types'
@@ -33,7 +33,7 @@ const STEPS = [
   },
 ]
 
-/** One of the two ways in, as a boxed item on the page. */
+/** One of the ways in, as a boxed item on the page. */
 function Door({
   stamp,
   tone,
@@ -79,7 +79,8 @@ export function Landing() {
   const [starting, setStarting] = useState(false)
 
   const hasDemo = site?.venues.includes('demo') ?? true
-  const hasReal = site?.venues.includes('real') ?? true
+  // Until the real market opens there is no door to it here: the waiting list stands in its place.
+  const hasReal = site?.venues.includes('real') ?? false
   const waitlist = site?.waitlist ?? true
   const real = useQuery({ queryKey: ['real-market'], queryFn: api.realMarket, enabled: hasReal && hasDemo, staleTime: 60_000 })
   const realListed = real.data ? real.data.securities.filter((s) => s.status === 'trading').length : null
@@ -90,6 +91,12 @@ export function Landing() {
   const cash = fmtUsd(session.startingCashCents, { decimals: 0 })
   // A site that runs only the real market has nothing to show off until its first creator lists.
   const nothingToShow = data !== undefined && trading.length === 0
+
+  // Links from other pages arrive at #waiting-list before this page has drawn the form, so the browser finds nothing to scroll to.
+  const drawn = site !== undefined && data !== undefined
+  useEffect(() => {
+    if (window.location.hash === '#waiting-list') document.getElementById('waiting-list')?.scrollIntoView()
+  }, [drawn])
 
   /** One click: a play account if there is not one yet, then into the demo. */
   const startDemo = async () => {
@@ -127,13 +134,13 @@ export function Landing() {
                 {starting ? 'Opening the demo…' : user ? 'Back to the demo' : `Try the demo with ${cash}`}
                 <ArrowRight size={17} />
               </button>
-            ) : (
+            ) : hasReal ? (
               <a className="btn btn-ink btn-lg" href={venueHref('real')}>
                 Open the market <ArrowRight size={17} />
               </a>
-            )}
+            ) : null}
             {waitlist && (
-              <a className="btn btn-lg" href={WAITLIST_HREF}>
+              <a className={hasDemo || hasReal ? 'btn btn-lg' : 'btn btn-ink btn-lg'} href={WAITLIST_HREF}>
                 Join the waiting list
               </a>
             )}
@@ -141,9 +148,13 @@ export function Landing() {
           <p className="kicker mt-5 max-w-lg leading-relaxed">
             {hasDemo && hasReal
               ? 'Two ways in: a demo with play money and invented creators, and the real market with your own account. Paper money in both.'
-              : hasDemo
-                ? 'A demo: play money, invented creators, a fast clock. No sign-up needed.'
-                : 'Paper money only. Creators are checked before they list.'}
+              : hasDemo && waitlist
+                ? 'The demo is open now: play money, invented creators, no sign-up. The real market is not open yet: join the waiting list to hear when it is.'
+                : hasDemo
+                  ? 'A demo: play money, invented creators, a fast clock. No sign-up needed.'
+                  : hasReal
+                    ? 'Paper money only. Creators are checked before they list.'
+                    : 'Not open yet. Creators are checked before they list.'}
           </p>
         </div>
 
@@ -184,8 +195,10 @@ export function Landing() {
       <section className="mt-6 md:mt-10">
         <div className="double-rule" />
         <div className="py-3">
-          <div className="kicker">Two ways in</div>
-          <h2 className="mt-1 text-[26px] md:text-[32px]">Play with it first, or step onto the real floor.</h2>
+          <div className="kicker">{hasReal ? 'Two ways in' : 'What you can do today'}</div>
+          <h2 className="mt-1 text-[26px] md:text-[32px]">
+            {hasReal ? 'Play with it first, or step onto the real floor.' : 'Play with it now, and hear when it opens for real.'}
+          </h2>
         </div>
         <div className="grid gap-6 border-t-[1.5px] border-ink pt-6 md:grid-cols-2">
           {hasDemo && (
@@ -229,6 +242,25 @@ export function Landing() {
               <a className="text-[13px] underline underline-offset-2 hover:text-ink" href={venueHref('real', '/studio')}>
                 A creator? Apply to list
               </a>
+            </Door>
+          )}
+          {!hasReal && waitlist && (
+            <Door
+              stamp="Not open yet"
+              tone="ink"
+              title="The real market"
+              lede="Real creators, each one checked before they list, and nobody simulated. It is not open yet, so there is no account to open and nothing to sign in to."
+              points={[
+                ['Today', 'A waiting list, for investors and for creators'],
+                ['Investors', 'Hear when the first creators are listed'],
+                ['Creators', 'Hear when you can apply, and what you will need'],
+                ['Money', 'Paper, until a licensed partner is in place'],
+              ]}
+            >
+              <a className="btn btn-ink btn-lg" href={WAITLIST_HREF}>
+                Join the waiting list <ArrowRight size={17} />
+              </a>
+              <span className="text-[12px] text-ink-3">An email address is all it takes.</span>
             </Door>
           )}
         </div>
@@ -373,9 +405,11 @@ export function Landing() {
               commit, and let your audience fund the next thing.
             </p>
             <div className="mt-6 flex flex-wrap gap-3">
-              <a href={venueHref(hasDemo ? 'demo' : 'real', '/studio')} className="btn btn-accent btn-lg">
-                Price your offering <ArrowRight size={17} />
-              </a>
+              {(hasDemo || hasReal) && (
+                <a href={venueHref(hasDemo ? 'demo' : 'real', '/studio')} className="btn btn-accent btn-lg">
+                  {hasReal || !hasDemo ? 'Price your offering' : 'Price your offering in the demo'} <ArrowRight size={17} />
+                </a>
+              )}
               {waitlist && (
                 <a href={WAITLIST_HREF} className="btn btn-lg">
                   Join the creator waiting list
@@ -412,7 +446,10 @@ export function Landing() {
             <p>
               <strong className="font-semibold text-ink">It is a complete exchange running on paper money.</strong> The ledger is double-entry, orders match by price
               and time, offerings settle or refund, and payouts are split to the cent. In the demo the creators and the other traders are simulated so the market
-              has something to price. In the real market nobody is: creators are checked one by one, and it is empty until the first of them lists.
+              has something to price.{' '}
+              {hasReal
+                ? 'In the real market nobody is: creators are checked one by one, and it is empty until the first of them lists.'
+                : 'In the real market nobody will be: creators are checked one by one before they list. It is not open yet.'}
             </p>
             <p>
               <strong className="font-semibold text-ink">It is not an offer of securities.</strong> Selling revenue shares to the public for real money needs a

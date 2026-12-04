@@ -4,7 +4,9 @@
  *
  *   /            the first page (it shows prices from the demo)
  *   /demo/…      the demo: play money, invented creators, a fast clock
- *   /real/…      the real market: your own account, checked creators, real time
+ *   /real/…      the real market: your own account, checked creators, real time.
+ *                Until it opens, only /real/ops answers (the staff sign-in);
+ *                everything else under it leads to the waiting list.
  *
  * Moving between them is a full page load on purpose. Nothing is shared
  * between the two: not the sign-in, not the prices, not the cache.

@@ -204,6 +204,8 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
   const playOnly = () => {
     if (config.venue === 'demo') throw fail.forbidden('The demo has play accounts only. For an account you keep, use the real market.')
   }
+  // Until the real market opens it takes a waiting list instead of accounts, and signs in nobody but its staff.
+  const notOpen = () => new DomainError('NOT_OPEN', 'The real market is not open yet. Join the waiting list and we will tell you when it is.', 403)
 
   // ----------------------------------------------------------- plumbing ----
   app.use(
@@ -284,7 +286,9 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
     }
 
     const token = getCookie(c, config.sessionCookie)
-    c.set('user', token ? await sessionUser(db, token) : null)
+    const user = token ? await sessionUser(db, token) : null
+    // A market that is not open yet knows its staff and nobody else, whatever sign-ins are left over from before.
+    c.set('user', config.open || user?.role === 'admin' ? user : null)
     c.header('Cache-Control', 'no-store')
     await next()
   })
@@ -348,6 +352,7 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
     return c.json<SessionInfo>({
       user: user ? toMe(user) : null,
       venue: config.venue,
+      open: config.open,
       world: p.world.id,
       realTime: !config.sim.enabled,
       topUps: config.paperTopUps,
@@ -388,6 +393,7 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
 
   app.post('/api/auth/register', async (c) => {
     playOnly()
+    if (!config.open) throw notOpen()
     limiter.check(`register:${c.get('ip')}`, 8, 60_000)
     const input = await body(c, schemas.register)
     const passwordHash = await hashPassword(input.password)
@@ -416,6 +422,8 @@ export function createApp(p: Platform): { app: Hono<Env>; close: () => void } {
       throw new DomainError('BAD_CREDENTIALS', 'That email and password do not match.', 401)
     }
     limiter.reset(guesses)
+    // Said only to someone who knows the password, so it tells nobody else which addresses have accounts.
+    if (!config.open && row.role !== 'admin') throw notOpen()
     await signIn(c, row.id)
     return c.json({
       user: toMe({ id: row.id, email: row.email, displayName: row.display_name, role: row.role, isGuest: row.is_guest, createdAt: row.created_at }),

@@ -2,7 +2,7 @@
 
 An exchange for **creator revenue shares**. A creator sells a slice of their future revenue for a fixed term; investors buy shares in it, are paid a cut of that revenue every month, and trade the shares on an order book.
 
-This repository is the whole product running on **paper money**: a double-entry ledger, a price-time matching engine, fixed-price offerings with escrow, monthly payouts split to the cent, a valuation model, a creator-side studio and an operations console. The site has two ways in: a **demo** with a simulated market (fictional creators, bot traders, accelerated time), so there is something to trade against from the first second, and the **real market**, where people sign in and only creators who have been checked are listed.
+This repository is the whole product running on **paper money**: a double-entry ledger, a price-time matching engine, fixed-price offerings with escrow, monthly payouts split to the cent, a valuation model, a creator-side studio and an operations console. The site runs two markets: a **demo** with a simulated market (fictional creators, bot traders, accelerated time), so there is something to trade against from the first second, and the **real market**, where people sign in and only creators who have been checked are listed. The real market is **not open yet**: until it is, the site offers the demo and a waiting list.
 
 > Nothing here is an offer of securities and no real money moves. See [What it would take to go live](#what-it-would-take-to-go-live).
 
@@ -17,22 +17,24 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:5173. The first page has the pitch, a waiting list (creator or investor), and two ways in:
+Open http://localhost:5173. The first page has the pitch, the demo, and a waiting list (creator or investor).
 
-| | The demo, `/demo` | The real market, `/real` |
+**The real market is shut until `REAL_MARKET_OPEN=true`.** While it is shut nobody can open an account or sign in there, the site has no sign-in anywhere, and every `/real` address leads to the waiting list. The one exception is `/real/ops`, where staff sign in to read the list. Once it is open, the first page shows both:
+
+| | The demo, `/demo` | The real market, `/real`, once open |
 |---|---|---|
 | Who is listed | 18 invented creators, each at its own price | Only creators who applied and passed [the four checks](#listing-a-creator). It starts empty. |
 | Getting in | One click, no sign-up | An account by email and password |
 | Money | A fixed $10,000 of play money, no top-ups | The same fixed stake, in paper money |
 | Other traders | A market maker and 24 simulated investors | Whoever else has signed up |
 | Clock | A market day every 8 seconds, paused when nobody is connected | Real time |
-| Staff | An automated reviewer. Visitors cannot open the operations desk; `DEMO_OPS=true` adds a one-click way in, for showing it off | The `ADMIN_EMAIL` account checks and approves each creator |
+| Staff | An automated reviewer. Visitors cannot open the operations desk; `DEMO_OPS=true` adds a one-click way in, for showing it off | The `ADMIN_EMAIL` account, at `/real/ops`: it reads the waiting list and checks and approves each creator |
 
 The two are separate exchanges inside one server: each has its own database (`./data/demo`, `./data/real`), accounts, ledger and sign-in. Play money cannot reach the real market's books.
 
 In the demo a month-end payout lands roughly every four minutes. Its market is finite (every share has a term and nothing new lists after the first months), so the demo **rebuilds itself**: once it is twelve market months old and nobody is in it, it is replaced by a fresh one, and play accounts go with it.
 
-To act as staff on the real market, put `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env` and sign in there with them.
+To act as staff on the real market, put `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env`, restart, and sign in at http://localhost:5173/real/ops. That works whether or not the market is open, and nothing on the site links to it.
 
 ```bash
 npm test          # unit, property and end-to-end tests; each file gets its own in-memory Postgres
@@ -123,11 +125,12 @@ Copy `.env.example` to `.env`. The ones that matter:
 |---|---|---|
 | `DATABASE_URL` | *(empty)* | The real market's database. Empty runs the embedded Postgres in `DATA_DIR`, which one process at a time may open (a second is refused with a message saying who holds it). A `postgres://` URL uses that server (`PG_POOL_MAX` sets the pool size, default 10). |
 | `VENUES` | `demo,real` | Which markets to run. `demo` or `real` runs one on its own. |
+| `REAL_MARKET_OPEN` | `false` | `false`: the real market opens no accounts and signs in nobody but its staff, sign-ins left over from before are not honored, and the site offers the demo and the waiting list. `true` opens it. |
 | `DEMO_DATABASE_URL` | *(empty)* | A Postgres server for the demo. Empty keeps the demo on the embedded database even when `DATABASE_URL` is set. It is wiped whenever the demo rebuilds, so it must not be the real market's. |
 | `DEMO_WORLD_MONTHS` | `12` | The demo is rebuilt once it is this many market months old and nobody is in it. |
 | `DEMO_OPS` | `false` | `true` adds a one-click sign-in to the demo's operations desk, for showing the desk off. Anyone who has it can pause the demo, so it is off unless you turn it on. |
 | `PAPER_TOP_UPS` | `false` | `true` lets people add paper money beyond the starting stake. |
-| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | *(unset)* | The real market's operations login, ensured at boot. Without it nobody can check or approve a creator. If an account with that email already exists it is taken over and signed out everywhere. |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | *(unset)* | The real market's operations login, ensured at boot and used at `/real/ops`. Without it nobody can read the waiting list or check or approve a creator. If an account with that email already exists it is taken over and signed out everywhere. |
 | `STUDIO_INVITE_ONLY` | `false` | Only creators holding an invitation code from the Operations desk can apply to list. |
 | `TRUST_PROXY` | `0` | How many reverse proxies are in front of the server. Rate limits go by client address: `0` uses the connection's own address and ignores `X-Forwarded-For`; behind one proxy set `1`. |
 | `ALLOWED_HOSTS` | this machine locally, any in production | Host names the API answers for. Set it to your domain in production. |
@@ -136,7 +139,7 @@ Copy `.env.example` to `.env`. The ones that matter:
 
 ## Deploying
 
-`npm run build && npm start` runs one Node process that serves the API and the built web app on `PORT`. A `Dockerfile` is included. Set the admin login for the real market, and `DATABASE_URL` for its data; the demo can stay on the embedded database, since it is rebuilt anyway. Behind a hosting platform's proxy set `TRUST_PROXY=1` (otherwise every visitor shares one rate limit) and set `ALLOWED_HOSTS` to your domain.
+`npm run build && npm start` runs one Node process that serves the API and the built web app on `PORT`. A `Dockerfile` is included. Set the admin login for the real market, and `DATABASE_URL` for its data (the waiting list lives there); the demo can stay on the embedded database, since it is rebuilt anyway. Behind a hosting platform's proxy set `TRUST_PROXY=1` (otherwise every visitor shares one rate limit) and set `ALLOWED_HOSTS` to your domain.
 
 What has and has not been exercised here:
 

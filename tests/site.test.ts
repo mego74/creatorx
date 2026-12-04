@@ -16,14 +16,15 @@ import { Effects } from '../server/domain/context'
 import { settleOffering } from '../server/domain/offerings'
 import { createUser, depositPaper } from '../server/domain/users'
 import { createApp } from '../server/http/app'
-import { createSession, ensureAdmin } from '../server/http/auth'
+import { createSession, ensureAdmin, hashPassword } from '../server/http/auth'
 import { setState } from '../server/sim/calendar'
 import { worldVerdict } from '../server/sim/keeper'
 import { startSite, type Site } from '../server/site'
 
 /**
  * The whole site through its one HTTP app: a demo market and a real market
- * side by side, the first page's waiting list, and the demo rebuilding itself.
+ * side by side, the first page's waiting list, the demo rebuilding itself,
+ * and the real market while it is still shut.
  */
 
 const NOW = new Date('2026-11-30T15:00:00Z')
@@ -33,6 +34,8 @@ const config: SiteConfig = {
   ...testConfig({ paperTopUps: false, sim: { enabled: true, secondsPerDay: 8, autoPause: false, seed: 11 } }),
   venues: ['demo', 'real'],
   demoWorldMonths: 12,
+  // Most of what follows is about the real market once it has opened.
+  realOpen: true,
 }
 
 let site: Site
@@ -49,11 +52,11 @@ afterAll(async () => {
 })
 
 /** A tiny browser: keeps every cookie it is given and speaks JSON. */
-function client() {
+function client(on: Site = site) {
   const jar = new Map<string, string>()
   const call = async <T>(method: string, path: string, body?: unknown) => {
     const cookie = [...jar].map(([k, v]) => `${k}=${v}`).join('; ')
-    const res = await site.app.request(path, {
+    const res = await on.app.request(path, {
       method,
       headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(cookie ? { cookie } : {}) },
       body: body ? JSON.stringify(body) : undefined,
@@ -479,6 +482,83 @@ describe('the demo rebuilds itself', () => {
     const second = await world()
     expect(second).not.toBe(first)
     expect(await site.keepDemo(later)).toBe('kept')
+  })
+})
+
+describe('before the real market opens', () => {
+  // How the site runs until it is told the real market is open: a demo to play in,
+  // a waiting list, and a real market that only its staff can enter.
+  const DESK = { email: 'desk@creatorx.test', password: 'a long enough secret' }
+  const PASSWORD = 'correct horse battery'
+  let early: Site
+
+  beforeAll(async () => {
+    early = await startSite({ ...config, realOpen: false, admin: DESK }, { now: NOW, start: false })
+  })
+  afterAll(async () => {
+    await early.stop()
+  })
+
+  const real = () => early.venue('real')!.platform
+  const rows = async (sql: string) => Number((await real().db.query<{ n: number }>(sql))[0].n)
+  /** Somebody whose account dates from a time the market was open. */
+  const earlier = async (email: string) => {
+    const passwordHash = await hashPassword(PASSWORD)
+    return real().ex.exec((tx) => createUser(tx, { email, displayName: 'Old Hand', passwordHash }))
+  }
+
+  it('offers the demo and the waiting list, and nothing else', async () => {
+    const c = client(early)
+    expect((await c.get<SiteInfo>('/api/site')).body).toMatchObject({ venues: ['demo'], showcase: 'demo', waitlist: true })
+    expect((await c.get<SessionInfo>('/api/real/session')).body).toMatchObject({ venue: 'real', open: false, user: null })
+    expect((await c.get<SessionInfo>('/api/demo/session')).body).toMatchObject({ venue: 'demo', open: true })
+
+    expect((await c.post('/api/demo/auth/guest')).status).toBe(200)
+    expect((await c.post('/api/waitlist', { role: 'investor', email: 'sam@example.com' })).status).toBe(200)
+    expect(await rows('SELECT COUNT(*) AS n FROM waitlist')).toBe(1)
+  })
+
+  it('opens no accounts', async () => {
+    const c = client(early)
+    const res = await c.post<Failure>('/api/real/auth/register', { email: 'ada@creatorx.test', password: PASSWORD, displayName: 'Ada' })
+    expect(res.status).toBe(403)
+    expect(res.body.error.code).toBe('NOT_OPEN')
+    expect(res.body.error.message).toMatch(/waiting list/i)
+    expect(c.jar.has('cx_real')).toBe(false)
+    expect(await rows(`SELECT COUNT(*) AS n FROM users WHERE email = 'ada@creatorx.test'`)).toBe(0)
+  })
+
+  it('signs in nobody but staff', async () => {
+    await earlier('old@creatorx.test')
+    const c = client(early)
+    const refused = await c.post<Failure>('/api/real/auth/login', { email: 'old@creatorx.test', password: PASSWORD })
+    expect(refused.status).toBe(403)
+    expect(refused.body.error.code).toBe('NOT_OPEN')
+    expect(c.jar.has('cx_real')).toBe(false)
+    expect(await rows('SELECT COUNT(*) AS n FROM sessions')).toBe(0)
+    // A wrong password is answered as it always is, so the door says nothing about who has an account.
+    const wrong = await c.post<Failure>('/api/real/auth/login', { email: 'old@creatorx.test', password: 'not the password' })
+    expect(wrong.status).toBe(401)
+    expect(wrong.body.error.code).toBe('BAD_CREDENTIALS')
+  })
+
+  it('does not honor a sign-in left over from when it was open', async () => {
+    const user = await earlier('left@creatorx.test')
+    const cookie = `cx_real=${await createSession(real().db, user.id)}`
+    const session = (await (await early.app.request('/api/real/session', { headers: { cookie } })).json()) as SessionInfo
+    expect(session.user).toBeNull()
+    expect((await early.app.request('/api/real/portfolio', { headers: { cookie } })).status).toBe(401)
+  })
+
+  it('lets staff in to read the waiting list', async () => {
+    expect((await client(early).post('/api/waitlist', { role: 'creator', email: 'maya@example.com' })).status).toBe(200)
+    const staff = client(early)
+    expect((await staff.post('/api/real/auth/login', DESK)).status).toBe(200)
+    expect((await staff.get<SessionInfo>('/api/real/session')).body.user).toMatchObject({ role: 'admin' })
+    const overview = await staff.get<OpsOverview>('/api/real/ops/overview')
+    expect(overview.status).toBe(200)
+    expect(overview.body.waitlist).toMatchObject({ creators: 1, readable: true })
+    expect((await staff.get('/api/real/ops/waitlist.csv')).status).toBe(200)
   })
 })
 

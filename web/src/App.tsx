@@ -8,7 +8,7 @@ import { connectStream } from './lib/live'
 import { invalidate, STALE, useSite } from './lib/queries'
 import { NEW_WORLD_FLAG, SessionProvider, useSession } from './lib/session'
 import { ToastProvider, useToast } from './lib/toast'
-import { BASENAME, VENUE, venueHref } from './lib/venue'
+import { BASENAME, VENUE, venueHref, WAITLIST_HREF } from './lib/venue'
 import { Landing } from './pages/Landing'
 import { Markets } from './pages/Markets'
 import { OfferingDetail } from './pages/OfferingDetail'
@@ -16,6 +16,7 @@ import { Offerings } from './pages/Offerings'
 import { Ops } from './pages/Ops'
 import { Portfolio } from './pages/Portfolio'
 import { Security } from './pages/Security'
+import { StaffDoor } from './pages/StaffDoor'
 import { Studio } from './pages/Studio'
 import { WalletPage } from './pages/Wallet'
 
@@ -95,7 +96,7 @@ function RequireUser({ children, what }: { children: ReactNode; what: string }) 
   return (
     <div className="py-16">
       <Empty
-        title={`Sign in to see ${what}.`}
+        title={session.demoMode ? `Take a play account to see ${what}.` : `Sign in to see ${what}.`}
         action={
           <button className="btn btn-ink" onClick={() => openSignIn()}>
             {session.demoMode ? 'Get play money' : 'Sign in or open an account'}
@@ -162,6 +163,70 @@ function NewWorldNotice() {
   return null
 }
 
+/** The real market before it opens has a waiting list and a staff door, and nothing else to show. */
+function ToWaitingList() {
+  useEffect(() => {
+    window.location.replace(WAITLIST_HREF)
+  }, [])
+  return null
+}
+
+function Pages() {
+  const { session, user } = useSession()
+  // Until the real market opens its pages are for its staff. Anyone else finds the staff
+  // sign-in at /real/ops, and the waiting list wherever else they land.
+  if (VENUE === 'real' && !session.open && user?.role !== 'admin') {
+    return (
+      <Routes>
+        <Route path="ops" element={<StaffDoor />} />
+        <Route path="*" element={<ToWaitingList />} />
+      </Routes>
+    )
+  }
+  return (
+    <Routes>
+      {VENUE ? (
+        // Inside a market: /demo/… or /real/…. The same pages, on that market's data.
+        <Route element={<Shell />}>
+          <Route index element={<Navigate to="/markets" replace />} />
+          <Route path="markets" element={<Markets />} />
+          <Route path="c/:ticker" element={<Security />} />
+          <Route path="offerings" element={<Offerings />} />
+          <Route path="offerings/:id" element={<OfferingDetail />} />
+          <Route
+            path="portfolio"
+            element={
+              <RequireUser what="your portfolio">
+                <Portfolio />
+              </RequireUser>
+            }
+          />
+          <Route
+            path="wallet"
+            element={
+              <RequireUser what="your wallet">
+                <WalletPage />
+              </RequireUser>
+            }
+          />
+          <Route path="studio" element={<Studio />} />
+          <Route path="ops" element={<Ops />} />
+          <Route path="*" element={<NotFound />} />
+        </Route>
+      ) : (
+        // The first page: the pitch, the ways in and the waiting list.
+        <Route element={<Shell />}>
+          <Route index element={<Landing />} />
+          {['markets', 'c/:ticker', 'offerings', 'offerings/:id', 'portfolio', 'wallet', 'studio', 'ops'].map((path) => (
+            <Route key={path} path={path} element={<MovedToDemo />} />
+          ))}
+          <Route path="*" element={<NotFound />} />
+        </Route>
+      )}
+    </Routes>
+  )
+}
+
 export function App() {
   return (
     <ErrorBoundary>
@@ -171,46 +236,7 @@ export function App() {
             <BrowserRouter basename={BASENAME}>
               <LiveBridge />
               <NewWorldNotice />
-              <Routes>
-                {VENUE ? (
-                  // Inside a market: /demo/… or /real/…. The same pages, on that market's data.
-                  <Route element={<Shell />}>
-                    <Route index element={<Navigate to="/markets" replace />} />
-                    <Route path="markets" element={<Markets />} />
-                    <Route path="c/:ticker" element={<Security />} />
-                    <Route path="offerings" element={<Offerings />} />
-                    <Route path="offerings/:id" element={<OfferingDetail />} />
-                    <Route
-                      path="portfolio"
-                      element={
-                        <RequireUser what="your portfolio">
-                          <Portfolio />
-                        </RequireUser>
-                      }
-                    />
-                    <Route
-                      path="wallet"
-                      element={
-                        <RequireUser what="your wallet">
-                          <WalletPage />
-                        </RequireUser>
-                      }
-                    />
-                    <Route path="studio" element={<Studio />} />
-                    <Route path="ops" element={<Ops />} />
-                    <Route path="*" element={<NotFound />} />
-                  </Route>
-                ) : (
-                  // The first page: the pitch, the two doors and the waiting list.
-                  <Route element={<Shell />}>
-                    <Route index element={<Landing />} />
-                    {['markets', 'c/:ticker', 'offerings', 'offerings/:id', 'portfolio', 'wallet', 'studio', 'ops'].map((path) => (
-                      <Route key={path} path={path} element={<MovedToDemo />} />
-                    ))}
-                    <Route path="*" element={<NotFound />} />
-                  </Route>
-                )}
-              </Routes>
+              <Pages />
             </BrowserRouter>
           </ToastProvider>
         </SessionProvider>
